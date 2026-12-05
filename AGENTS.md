@@ -38,17 +38,26 @@
    - **云边与端侧 VLA 隔离**：严禁云端 VLM/LLM 直接输出底盘轮速，必须输出结构化 Action Primitives；车端 System 1（含规则型 Skill Executor 与轻量端到端 Mini-VLA 策略）均必须经车端 `Arbiter`（控制租约仲裁）与 `Local Safety Shield`（本地避障护栏）校验裁剪后才能下发。
    - **A 核容器隔离**：`RT-Gateway`、`AI-Perception`、`Ops-Agent` 严格通过 Docker `cgroups` 隔离 CPU 核、内存上限与调度优先级；**禁止将 `mcap_blackbox` 磁盘落盘写入器放入 `RT-Gateway`**（应拆入 `Ops-Agent` 或独立低 IO 容器），防止视觉 OOM 或故障突发磁盘 IO 拖垮实时心跳。
 3. **纵切闭环与 SLO 门禁**
-   - 严禁未过当前阶段验证就堆叠下一阶段特性。每次协议、固件或 Harness 改动后，必须先跑通 P0 基线验证：
+   - 严禁未过当前阶段验证就堆叠下一阶段特性。每次协议、固件或 Harness 改动后，必须先跑通 P0 基线验证（可直接运行统一全仓只读门禁 `python -B tools/check_all.py`）：
      ```powershell
      python tools/gen_protocol.py
-     python -B -m unittest discover -s tests -v
-     python -B harness/bench_ipc.py --transport mock --frames 100 --rate-hz 100
+     python -B tools/check_all.py
      ```
 4. **重大取舍必记 ADR**
    - 涉及通信通道、OTA 确认权、黑匣子持久化策略、容器共享内存边界、硬件替换或调度策略的重大决策，必须在 `docs/adr/` 新增或更新 ADR，并同步更新 `docs/architecture.md`。
 5. **依赖克制与可复现**
    - P0 协议生成器、本地模拟沙盒与基础单元测试保持**纯 Python 3.12 标准库零第三方依赖**。
    - 容器环境与 Zephyr 固件依赖必须锁版本，保证沙盒与真机行为可复现。
+6. **AI 协作研发 Harness 与注释反催眠约束（强制执行）**
+   - **单模块纵切 + 独立 Commit**：一次只落地 1 个子模块（`设计拍板 → 源码 → 边界单测 → check_all.py 全绿 → 独立 commit`），严禁跨多域一次性堆叠未验证代码。
+   - **强制负面/边界单测（防自嗨）**：每个新子模块的单测必须显式覆盖至少 4 类异常路径（超时、并发抢占冲突、非法/越界输入、背压或故障恢复），禁止只测 Happy Path。
+   - **核心域零第三方依赖红线**：`edge-ros2/omni_gateway/`、`tools/`、`harness/` 坚持纯 Python 3.12 标准库零第三方依赖；`FastAPI` 等外部依赖仅允许隔离在独立的 `infra-platform/` 目录并锁死 `requirements.txt`。
+   - **一键全仓只读门禁**：每次交付或提交前必须通过 `python -B tools/check_all.py`（含契约同步、`.sh` 纯 LF、核心域纯标准库扫描、`RT-Gateway` 磁盘 IO 隔离静态扫描、全量单元测试及 Mock Harness SLO 校验）。
+   - **每次交付必附「3 分钟人工 Review 导览」**：输出代码后必须指明最关键的 3 个状态流转、并发锁点与 Trade-off 在哪几行，确保用户保持对系统核心机制的掌控。
+   - **注释反催眠规范（防锚定偏见）**：
+     - 生产模块源码只写克制精准的 **`Why`、硬件物理约束与调用前置条件**，严禁写空洞的“自证安全”注释（如 `/* 已保证无竞态 */`）或复述代码的废话；
+     - AI Reviewer 审查或排障时必须将**一切注释视为不可信声明**，只认实际执行代码与单测行为；发现注释与代码不一致必须按 `STALE_COMMENT` 修正；
+     - 长篇通俗原理与逐段导读统一下沉至 `docs/modules/*.md`。
 
 ## 4. 仓库导航与新对话启动清单
 
@@ -56,6 +65,7 @@
 - `docs/adr/`：架构决策记录（当前已含 `0001-p0-sandbox-and-protocol-contract.md`、`0002-mcore-stm32h723-selection.md`）。
 - `docs/contracts/protocol.json`：CAN-FD 协议契约定义（v0.1.0）。
 - `tools/gen_protocol.py`：C / Python 双端编解码生成器。
+- `tools/check_all.py`：全仓只读静态红线检查 + 全量单测 + Mock SLO 一键门禁入口。
 - `firmware-zephyr/`：M-core Zephyr 固件（`Zbus` 通道、100Hz 控制与 200ms 看门狗、`native_sim.overlay`）。
 - `edge-ros2/`：A-core 网关与生成的 `omni_gateway.proto` 编解码包。
 - `docker/`：Linux `vcan0` + Zephyr `native_sim` + ROS 2 Humble 沙盒容器配置。
