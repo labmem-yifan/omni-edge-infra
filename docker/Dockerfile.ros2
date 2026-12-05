@@ -1,0 +1,20 @@
+# A-core Mode B 沙盒镜像：基于官方 ROS 2 Humble 基础环境 + Linux SocketCAN 调试工具
+FROM ros:humble-ros-base
+
+# 安装 can-utils（含 candump/cansend）与 iproute2（含 ip link）用于诊断 vcan0 / can0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-pip \
+    can-utils \
+    iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 拷贝 A-core 网关源码、契约文档与 Harness 压测脚本到容器工作目录
+WORKDIR /workspace
+COPY edge-ros2 /workspace/edge-ros2
+COPY harness /workspace/harness
+COPY docs /workspace/docs
+COPY tools /workspace/tools
+
+# 将生成好的 omni_gateway.proto 暴露给 Python 模块搜索路径，默认启动 SocketCAN 压测
+ENV PYTHONPATH=/workspace/edge-ros2
+CMD ["python3", "harness/bench_ipc.py", "--transport", "socketcan", "--iface", "vcan0"]

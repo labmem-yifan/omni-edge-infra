@@ -1,0 +1,10 @@
+# M-core Mode B / P1 Zephyr 构建镜像：预装完整 Zephyr SDK 与 ARM/native_sim 交叉编译链
+FROM ghcr.io/zephyrproject-rtos/zephyr-build:latest
+
+WORKDIR /workspace
+COPY firmware-zephyr /workspace/firmware-zephyr
+
+# 说明：在拉好 Zephyr 源码树的容器/环境中，可执行以下命令编译仿真固件或烧录 STM32H723：
+#   仿真: west init -l /workspace/firmware-zephyr && west update && west build -b native_sim /workspace/firmware-zephyr
+#   真机: west build -b nucleo_h723zg /workspace/firmware-zephyr && west flash
+CMD ["bash", "-lc", "echo 'Zephyr build container ready. Run west build -b native_sim firmware-zephyr' && tail -f /dev/null"]

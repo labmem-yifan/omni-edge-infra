@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# C / Zephyr / Build artifacts
+build/
+*.o
+*.out
+*.elf
+*.bin
+*.hex
+harness/sim_mcore_canfd
+
+# Runtime blackbox & logs
+*.mcap
+blackbox_dumps/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

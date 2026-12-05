@@ -1,0 +1,23 @@
+# P0 Mode B Linux 虚拟 CAN-FD 双容器沙盒编排（需先在宿主机运行 setup_vcan.sh 拉起 vcan0）
+services:
+  # M-core 仿真容器：提供 Zephyr RTOS + native_sim 构建与运行环境，直连宿主机 vcan0
+  zephyr-sim:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.zephyr
+    network_mode: host   # 共享宿主机网络命名空间，使容器直接可见宿主机 SocketCAN 接口 vcan0
+    cap_add:
+      - NET_ADMIN        # 赋予操作 CAN 网络接口（如 ip link set / SocketCAN）的权限
+    restart: unless-stopped
+
+  # A-core 仿真容器：基于 ROS 2 Humble，启动后自动对 vcan0 执行 300 帧 100Hz 闭环与看门狗压测
+  ros2-harness:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ros2
+    network_mode: host
+    depends_on:
+      - zephyr-sim
+    environment:
+      - PYTHONPATH=/workspace/edge-ros2
+    command: ["python3", "harness/bench_ipc.py", "--transport", "socketcan", "--iface", "vcan0", "--frames", "300", "--rate-hz", "100"]

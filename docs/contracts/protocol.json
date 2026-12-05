@@ -1,0 +1,141 @@
+{
+  "version": "0.1.0",
+  "bus": {
+    "name": "can0",
+    "mtu_bytes": 64,
+    "nominal_bitrate": 1000000,
+    "data_bitrate": 5000000,
+    "watchdog_timeout_ms": 200
+  },
+  "enums": {
+    "fsm_state": {
+      "BOOT_PENDING": 0,
+      "IDLE_LOCKED": 1,
+      "ACTIVE": 2,
+      "DEGRADED_LOW_PWR": 3,
+      "SAFE_STOP": 4,
+      "SHUTDOWN_WAIT": 5,
+      "LOW_POWER_SLEEP": 6
+    },
+    "exec_mode": {
+      "NONE": 0,
+      "MANUAL": 1,
+      "SCRIPT": 2,
+      "VLA": 3
+    },
+    "mgmt_msg_type": {
+      "CLEAR_FAULT": 1,
+      "PRE_SHUTDOWN": 2,
+      "SHUTDOWN_ACK": 3,
+      "TIME_SYNC": 4,
+      "CAPABILITY_QUERY": 5,
+      "CAPABILITY_REPORT": 6,
+      "OTA_BEGIN": 16,
+      "OTA_CHUNK": 17,
+      "OTA_COMMIT": 18
+    }
+  },
+  "bitmasks": {
+    "safety_veto_bits": {
+      "HEARTBEAT_TIMEOUT": 0,
+      "OVERCURRENT": 1,
+      "UNDERVOLTAGE": 2,
+      "TIPOVER": 3,
+      "ESTOP_HW": 4,
+      "CRC_ERROR_BURST": 5
+    },
+    "capability_bits": {
+      "CHASSIS_DIFF": 0,
+      "IMU_6DOF": 1,
+      "POWER_INA260": 2,
+      "ARM_EXTENSION": 3
+    }
+  },
+  "frames": [
+    {
+      "name": "CMD_MOTION_HB",
+      "can_id": "0x101",
+      "direction": "A_TO_M",
+      "rate_hz": 100,
+      "description": "High-frequency motion setpoint + A-core heartbeat",
+      "fields": [
+        {"name": "seq_id", "type": "uint16", "desc": "Monotonic sequence counter"},
+        {"name": "a_ts_ms", "type": "uint32", "desc": "A-core monotonic timestamp (ms)"},
+        {"name": "vx_mm_s", "type": "int16", "desc": "Target linear velocity (mm/s)"},
+        {"name": "wz_mrad_s", "type": "int16", "desc": "Target angular velocity (mrad/s)"},
+        {"name": "req_state", "type": "uint8", "desc": "Requested FSM state"},
+        {"name": "exec_mode", "type": "uint8", "desc": "Active motion lease owner (exec_mode)"},
+        {"name": "flags", "type": "uint8", "desc": "Control flags"},
+        {"name": "reserved", "type": "uint8", "desc": "Reserved alignment byte"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "TLM_CHASSIS_FAST",
+      "can_id": "0x201",
+      "direction": "M_TO_A",
+      "rate_hz": 100,
+      "description": "Fast closed-loop chassis feedback + watchdog/veto state",
+      "fields": [
+        {"name": "seq_id", "type": "uint16", "desc": "M-core monotonic sequence counter"},
+        {"name": "m_ts_ms", "type": "uint32", "desc": "M-core uptime (ms)"},
+        {"name": "echo_cmd_seq", "type": "uint16", "desc": "Last valid CMD_MOTION_HB seq_id for RTT"},
+        {"name": "vx_act_mm_s", "type": "int16", "desc": "Measured linear velocity (mm/s)"},
+        {"name": "wz_act_mrad_s", "type": "int16", "desc": "Measured angular velocity (mrad/s)"},
+        {"name": "ticks_l", "type": "int32", "desc": "Left encoder cumulative ticks"},
+        {"name": "ticks_r", "type": "int32", "desc": "Right encoder cumulative ticks"},
+        {"name": "fsm_state", "type": "uint8", "desc": "Current M-core FSM state"},
+        {"name": "reserved", "type": "uint8", "desc": "Reserved alignment byte"},
+        {"name": "fault_bits", "type": "uint16", "desc": "Active safety veto bitmask"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "TLM_POWER_HEALTH",
+      "can_id": "0x202",
+      "direction": "M_TO_A",
+      "rate_hz": 10,
+      "description": "INA260 power telemetry + Zephyr RTOS health metrics",
+      "fields": [
+        {"name": "bus_mv", "type": "uint16", "desc": "Bus voltage (mV)"},
+        {"name": "curr_ma", "type": "int16", "desc": "Bus current (mA)"},
+        {"name": "power_mw", "type": "uint32", "desc": "Instantaneous power (mW)"},
+        {"name": "mcu_temp_dc", "type": "int16", "desc": "MCU temp (0.1 deg C)"},
+        {"name": "min_stack_free", "type": "uint16", "desc": "Lowest Zephyr thread stack headroom (bytes)"},
+        {"name": "cpu_pct", "type": "uint8", "desc": "M-core CPU utilization (0-100)"},
+        {"name": "pwr_state", "type": "uint8", "desc": "Power manager sub-state"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "SYS_MGMT_REQ",
+      "can_id": "0x301",
+      "direction": "A_TO_M",
+      "rate_hz": 0,
+      "description": "Event-driven management command (OTA, shutdown, clear fault)",
+      "fields": [
+        {"name": "msg_type", "type": "uint8", "desc": "mgmt_msg_type enum"},
+        {"name": "payload_len", "type": "uint8", "desc": "Valid bytes in payload (0-48)"},
+        {"name": "seq_id", "type": "uint16", "desc": "Management transaction sequence"},
+        {"name": "arg_u32", "type": "uint32", "desc": "Offset / timestamp / capability mask"},
+        {"name": "payload", "type": "bytes[48]", "desc": "Opaque payload"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "SYS_MGMT_RSP",
+      "can_id": "0x302",
+      "direction": "M_TO_A",
+      "rate_hz": 0,
+      "description": "Event-driven management response from M-core",
+      "fields": [
+        {"name": "msg_type", "type": "uint8", "desc": "mgmt_msg_type enum"},
+        {"name": "status", "type": "uint8", "desc": "0=OK, non-zero=error code"},
+        {"name": "seq_id", "type": "uint16", "desc": "Echoed management seq_id"},
+        {"name": "arg_u32", "type": "uint32", "desc": "Capability mask / acked offset"},
+        {"name": "payload", "type": "bytes[48]", "desc": "Opaque response payload"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    }
+  ]
+}

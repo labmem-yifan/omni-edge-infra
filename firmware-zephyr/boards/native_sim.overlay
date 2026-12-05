@@ -1,0 +1,16 @@
+/*
+ * Zephyr native_sim（Linux 进程级仿真）板级设备树叠加文件
+ * 作用：不改应用源码 src/main.c，仅通过替换“选中的 CAN 总线设备”，
+ *       将固件的 CAN 收发直接映射到宿主机 Linux 的虚拟 CAN-FD 网卡 vcan0。
+ * 注：实板烧录 NUCLEO-H723ZG 时会改用对应的 nucleo_h723zg.overlay 指向 &fdcan1。
+ */
+/ {
+    chosen {
+        zephyr,canbus = &can_loopback0;
+    };
+};
+
+&can_loopback0 {
+    status = "okay";
+    host-interface = "vcan0";
+};
