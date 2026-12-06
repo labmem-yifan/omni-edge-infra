@@ -35,7 +35,7 @@
 | :--- | :--- | :--- | :--- |
 | `docs/contracts/` + `tools/` | 单一真理源协议契约与 C/Python 双端代码生成器 | **已完备**：5 帧 CAN-FD 契约 + 零依赖生成器 | [protocol-and-codegen.md](./protocol-and-codegen.md) |
 | `firmware-zephyr/` | Domain A（M-core）Zephyr RTOS 安全控制固件 | **P0 骨架已落地**：Zbus、100Hz 看门狗、`CLEAR_FAULT` 恢复与应答；待接实板/PID/OTA | [firmware-zephyr.md](./firmware-zephyr.md) |
-| `edge-ros2/` | Domain B（A-core）边缘网关与协议编解码包 | **编解码就绪**：已生成 `proto.py`；ROS 2 节点与 SOA/Arbiter 待 P2/P3 | [edge-ros2.md](./edge-ros2.md) |
+| `edge-ros2/` | Domain B（A-core）边缘网关与协议编解码包 | **核心神经中枢已落地**：`proto.py` + `ServiceRegistry` + `MotionArbiter` + `LocalSafetyShield` + `RTGatewayCore` | [edge-ros2.md](./edge-ros2.md) · [rt-gateway-core.md](./rt-gateway-core.md) |
 | `harness/` | AI-Native 压测与 SLO 门禁脚手架 | **P0 闭环已跑通**：支持 `mock` 与 `socketcan` 双模式 RTT + 看门狗验证 | [harness.md](./harness.md) |
 | `docker/` | Mode B Linux 虚拟 CAN + 双容器仿真环境 | **配置就绪，待本机装 WSL2/Docker 联调** | [docker-sandbox.md](./docker-sandbox.md) |
 | `tests/` | P0 零依赖本地单元测试与回归门禁 | **已完备**：4 项用例全部跑通 | [tests.md](./tests.md) |
