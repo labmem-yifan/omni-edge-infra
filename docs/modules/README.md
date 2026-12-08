@@ -36,9 +36,11 @@
 | `docs/contracts/` + `tools/` | 单一真理源协议契约与 C/Python 双端代码生成器 | **已完备**：5 帧 CAN-FD 契约 + 零依赖生成器 | [protocol-and-codegen.md](./protocol-and-codegen.md) |
 | `firmware-zephyr/` | Domain A（M-core）Zephyr RTOS 安全控制固件 | **P0 骨架已落地**：Zbus、100Hz 看门狗、`CLEAR_FAULT` 恢复与应答；待接实板/PID/OTA | [firmware-zephyr.md](./firmware-zephyr.md) |
 | `edge-ros2/` | Domain B（A-core）边缘网关与协议编解码包 | **核心神经中枢已落地**：`proto.py` + `ServiceRegistry` + `MotionArbiter` + `LocalSafetyShield` + `RTGatewayCore` | [edge-ros2.md](./edge-ros2.md) · [rt-gateway-core.md](./rt-gateway-core.md) |
-| `harness/` | AI-Native 压测与 SLO 门禁脚手架 | **P0 闭环已跑通**：支持 `mock` 与 `socketcan` 双模式 RTT + 看门狗验证 | [harness.md](./harness.md) |
-| `docker/` | Mode B Linux 虚拟 CAN + 双容器仿真环境 | **配置就绪，待本机装 WSL2/Docker 联调** | [docker-sandbox.md](./docker-sandbox.md) |
-| `tests/` | P0 零依赖本地单元测试与回归门禁 | **已完备**：4 项用例全部跑通 | [tests.md](./tests.md) |
+| `harness/` | AI-Native 压测与白盒调参门禁 | **白盒升级完成**：`bench_ipc.py` + `glassbox_harness.py`（白名单旋钮、灵敏度反证、自动回滚） | [harness.md](./harness.md) · [glassbox-harness.md](./glassbox-harness.md) |
+| `ops-agent/` | Container 3 黑匣子与运维代理 | **核心引擎已落地**：`TriggeredBlackboxRecorder`（64MB 环缓冲 + 前30s/后10s 原子落盘） | [ops-blackbox.md](./ops-blackbox.md) |
+| `docker/` | Mode B 仿真与 RDK X5 生产容器编排 | **双配置就绪**：`docker-compose.sandbox.yml` + `docker-compose.rdkx5.yml` | [docker-sandbox.md](./docker-sandbox.md) |
+| `tests/` | 零依赖本地单元测试与负面边界守卫 | **全量扩展**：覆盖契约、门禁、Gateway 并发、黑匣子、白盒 Harness、解码器与控制面 | [tests.md](./tests.md) |
+| `infra-platform/` | Domain C Web 实时运维控制台骨架 | **可离线体验**：`ControlPlaneService` + 薄 FastAPI/WS + 单页暗黑前端 | [control_service.py](../../infra-platform/backend/control_service.py) |
 
 ---
 

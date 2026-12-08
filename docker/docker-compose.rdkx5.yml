@@ -1,0 +1,55 @@
+# RDK X5 (8GB) 三容器生产隔离编排草案（P2/P3 真机 Docker cgroups 隔离拓扑）
+# 核心原则：
+#   1. rt-gateway    独占 Core 6-7 + 实时调度权重，禁止挂载大容量黑匣子磁盘写盘目录；
+#   2. ai-perception 独占 Core 2-5 + 3GB 内存上限 + 独立 512MB shm 供 TROS.B 零拷贝；
+#   3. ops-agent     限定在 Core 0-1 低优运行，独自承担黑匣子落盘与云边桥接，防止 IO 毛刺传染实时域。
+
+services:
+  rt-gateway:
+    image: omni-edge-infra/ros2-gateway:rdkx5-humble
+    container_name: omni_rt_gateway
+    cpuset: "6-7"
+    mem_limit: 512m
+    memswap_limit: 512m
+    shm_size: 64m
+    network_mode: host
+    cap_add:
+      - NET_ADMIN   # 托管 SocketCAN can0/vcan0 接口
+      - SYS_NICE    # 允许内部 100Hz 线程配置 SCHED_FIFO 与 mlockall
+    environment:
+      - PYTHONPATH=/workspace/edge-ros2
+      - OMNI_CAN_IFACE=can0
+    volumes:
+      - ..:/workspace:ro
+    restart: unless-stopped
+
+  ai-perception:
+    image: omni-edge-infra/tros-perception:rdkx5-humble
+    container_name: omni_ai_perception
+    cpuset: "2-5"
+    mem_limit: 3g
+    memswap_limit: 3g
+    shm_size: 512m   # TROS.B 双目图像零拷贝专用独立 shm，严禁与宿主机 --ipc=host 混用
+    network_mode: host
+    # 实机拉起前按 RDK OS 设备节点按需启用 BPU/相机设备映射：
+    # devices:
+    #   - /dev/ion:/dev/ion
+    #   - /dev/bpu:/dev/bpu
+    #   - /dev/video0:/dev/video0
+    restart: unless-stopped
+
+  ops-agent:
+    image: omni-edge-infra/ops-agent:rdkx5-humble
+    container_name: omni_ops_agent
+    cpuset: "0-1"
+    cpu_shares: 256  # Best-Effort 低权重，发生突发写盘时不抢占实时核
+    mem_limit: 1g
+    memswap_limit: 1g
+    shm_size: 128m
+    network_mode: host
+    environment:
+      - PYTHONPATH=/workspace/ops-agent:/workspace/edge-ros2
+    volumes:
+      - ..:/workspace:ro
+      - ../blackbox_dumps:/data/blackbox
+    restart: unless-stopped

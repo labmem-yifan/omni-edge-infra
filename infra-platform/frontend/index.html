@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniEdge Sentry · Incarnation 运维控制台</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #f85149;
+      --accent: #58a6ff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 20px; }
+    h1 { margin: 0 0 16px; font-size: 20px; display: flex; justify-content: space-between; align-items: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; }
+    .badge.ok { background: rgba(63,185,80,0.18); color: var(--ok); }
+    .badge.warn { background: rgba(210,153,34,0.18); color: var(--warn); }
+    .badge.err { background: rgba(248,81,73,0.18); color: var(--err); }
+    .row { display: flex; justify-content: space-between; margin: 8px 0; font-size: 14px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    button { background: #21262d; color: var(--text); border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; margin: 4px 4px 4px 0; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1f6feb; border-color: #388bfd; }
+    button.danger { background: #b62324; border-color: #f85149; }
+    input[type="range"] { width: 100%; }
+    pre { background: #090d13; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow: auto; max-height: 220px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>OmniEdge Sentry · Incarnation 控制面骨架</span>
+    <span id="ws-status" class="badge warn">连接中...</span>
+  </h1>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Domain A · M-core (STM32H723 / Mock)</h2>
+      <div class="row"><span>FSM 状态</span><span id="m-fsm" class="badge ok">--</span></div>
+      <div class="row"><span>实际速度 (vx / wz)</span><span id="m-vel" class="mono">0 / 0</span></div>
+      <div class="row"><span>回显序号 / 遥测序号</span><span id="m-seq" class="mono">0 / 0</span></div>
+      <div class="row"><span>Safety Veto 位图</span><span id="m-veto" class="mono">NONE</span></div>
+      <button onclick="apiPost('/api/clear-fault', {})">发送 CLEAR_FAULT (0x301)</button>
+    </div>
+
+    <div class="card">
+      <h2>Domain B · RT-Gateway 仲裁与护栏</h2>
+      <div class="row"><span>当前租约 Owner</span><span id="gw-lease" class="mono">NONE</span></div>
+      <div class="row"><span>下发状态</span><span id="gw-req" class="mono">IDLE_LOCKED</span></div>
+      <div class="row"><span>下发安全速度</span><span id="gw-vel" class="mono">0 / 0</span></div>
+      <div class="row"><span>护栏裁剪原因</span><span id="gw-reasons" class="mono">--</span></div>
+      <div style="margin-top:10px;">
+        <button class="primary" onclick="drive('MANUAL', 450, 0)">MANUAL 前进 450</button>
+        <button onclick="drive('SCRIPT', 400, 150)">SCRIPT 巡检</button>
+        <button onclick="drive('VLA', 350, -100)">VLA 策略</button>
+        <button onclick="apiPost('/api/release', {})">松手归 IDLE</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>故障注入与安全护栏测试</h2>
+      <div class="row"><span>模拟前方障碍物距离</span><span id="dist-label" class="mono">2.50 m</span></div>
+      <input id="dist-slider" type="range" min="0.15" max="3.00" step="0.05" value="2.50" oninput="onDistChange(this.value)" />
+      <div style="margin-top:12px;">
+        <button class="danger" onclick="apiPost('/api/perception-oom', {enabled: true})">注入 AI-Perception OOM</button>
+        <button onclick="apiPost('/api/perception-oom', {enabled: false})">恢复感知心跳</button>
+      </div>
+      <p style="font-size:12px; color:var(--muted);">
+        &lt;0.35m 仅禁前进保留转向倒车；OOM 断流 &gt;500ms 锁零悬停但不断 M 核心跳（策略 X）。
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Ops-Agent · 触发式 30s 黑匣子</h2>
+      <div class="row"><span>环形缓冲帧数 / 内存</span><span id="bb-ring" class="mono">0 / 0 B</span></div>
+      <div class="row"><span>已落盘 / 淘汰统计</span><span id="bb-dumps" class="mono">0</span></div>
+      <button onclick="triggerBlackbox()">手动抓取黑匣子</button>
+      <button onclick="refreshIncidents()">刷新事故列表</button>
+      <pre id="incidents-box" class="mono">暂无已落盘事故</pre>
+    </div>
+  </div>
+
+  <script>
+    async function apiPost(url, body) {
+      await fetch(url, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body),
+      });
+    }
+    function drive(mode, vx, wz) {
+      apiPost("/api/drive", {mode, vx_mm_s: vx, wz_mrad_s: wz});
+    }
+    function onDistChange(val) {
+      document.getElementById("dist-label").textContent = Number(val).toFixed(2) + " m";
+      apiPost("/api/obstacle", {dist_m: Number(val)});
+    }
+    async function triggerBlackbox() {
+      await apiPost("/api/blackbox/trigger", {reason: "MANUAL_WEB_CAPTURE"});
+      await refreshIncidents();
+    }
+    async function refreshIncidents() {
+      const res = await fetch("/api/incidents");
+      const list = await res.json();
+      document.getElementById("incidents-box").textContent = list.length ? JSON.stringify(list, null, 2) : "暂无已落盘事故";
+    }
+    function renderSnapshot(s) {
+      const m = s.mcore_telemetry || {};
+      const gw = s.gateway_output || {};
+      const fsmEl = document.getElementById("m-fsm");
+      fsmEl.textContent = m.fsm_state || "WAITING";
+      fsmEl.className = "badge " + (m.fsm_state === "SAFE_STOP" ? "err" : (m.fsm_state === "ACTIVE" ? "ok" : "warn"));
+      document.getElementById("m-vel").textContent = `${m.vx_act_mm_s ?? 0} mm/s / ${m.wz_act_mrad_s ?? 0} mrad/s`;
+      document.getElementById("m-seq").textContent = `${m.echo_cmd_seq ?? 0} / ${m.seq_id ?? 0}`;
+      document.getElementById("m-veto").textContent = (m.fault_names && m.fault_names.length) ? m.fault_names.join(", ") : "NONE";
+
+      document.getElementById("gw-lease").textContent = s.lease ? `${s.lease.owner} (#${s.lease.lease_id})` : "NONE";
+      document.getElementById("gw-req").textContent = `${gw.req_state || "IDLE_LOCKED"} (${gw.exec_mode || "NONE"})`;
+      document.getElementById("gw-vel").textContent = `${gw.vx_cmd_mm_s ?? 0} / ${gw.wz_cmd_mrad_s ?? 0}`;
+      document.getElementById("gw-reasons").textContent = (gw.shield_reasons && gw.shield_reasons.length) ? gw.shield_reasons.join(", ") : "PASS";
+
+      const bb = s.blackbox || {};
+      document.getElementById("bb-ring").textContent = `${bb.ring_frames ?? 0} 帧 / ${bb.ring_bytes ?? 0} B`;
+      document.getElementById("bb-dumps").textContent = `落盘=${bb.completed_dumps ?? 0}, 年龄淘汰=${bb.evicted_by_age ?? 0}`;
+    }
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+      const badge = document.getElementById("ws-status");
+      ws.onopen = () => { badge.textContent = "WebSocket 实时同步"; badge.className = "badge ok"; };
+      ws.onmessage = (ev) => renderSnapshot(JSON.parse(ev.data));
+      ws.onclose = () => { badge.textContent = "已断开，重连中"; badge.className = "badge err"; setTimeout(connectWs, 1000); };
+    }
+    connectWs();
+    refreshIncidents();
+  </script>
+</body>
+</html>

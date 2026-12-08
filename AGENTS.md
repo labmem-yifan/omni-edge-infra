@@ -7,25 +7,28 @@
   - **Domain A（Real-Time Safety Domain）**：`STM32H723`（`NUCLEO-H723ZG`，Cortex-M7 @ 550MHz）+ `Zephyr RTOS`（`Zbus` 解耦 + `MCUboot` 双区签名回滚 + TCM/MPU 确定性隔离）。
   - **Domain B（Edge Compute Domain）**：`D-Robotics RDK X5 (8GB)`（8 核 Cortex-A55 + 10 TOPS BPU/NPU + 原生 CAN-FD）+ Ubuntu 22.04 + Docker `cgroups` 三容器硬隔离 + ROS 2（`AI-Perception` 内部保持 `TogetheROS.Bot` 原生零拷贝，跨容器/车云通过 `zenoh-bridge-ros2dds` 桥接）+ 触发式 `MCAP` 黑匣子。（保留容器与契约抽象，支持后续平滑平替 `NVIDIA Jetson Orin Nano Super`。）
   - **Domain C（Control Plane & AI-Native Infra）**：FastAPI + 时序库 + Web 控制台 + `Agent Harness`（Tuning / RCA Agent）+ 云端 VLM/LLM（System 2），协同车端轻量级端到端 Mini-VLA（System 1）。
-- **当前进度**：**P0 沙盒阶段**。
-  - **Mode A（本地纯 Python 零依赖沙盒）**已跑通（协议生成、单元测试、100Hz Mock IPC RTT 与 200ms 看门狗 SLO 闭环；已同步修齐 Zephyr 端 `CLEAR_FAULT` 状态刷新与 `SYS_MGMT_RSP` 应答）。
-  - **Mode B（WSL2 + Docker `vcan0` + Zephyr `native_sim` + ROS 2 Humble）**配置已就绪，待本机启用 WSL2/Docker 后联调；实体开发板与底盘在 P0 充分验证后分期采购。
+- **当前进度**：**真机点火阶段（转入 M1–M3 硬核真机里程碑）**。
+  - **纯软基座已封板**：P0 契约沙盒、`RT-Gateway` 神经中枢（`ServiceRegistry`/`MotionArbiter`/`LocalSafetyShield`）、`Ops-Agent` 触发式黑匣子、白盒 `Agent Harness` 与 `candecode` 已全部落地，全仓 `check_all.py` 32 项单测绿灯；`infra-platform/` Web 骨架冻结，不再投入纯软外围扩张。
+  - **真机状态**：`RDK X5 (8GB)` 已完成开箱点亮并打通免密 SSH（`ubuntu` / `aarch64` / `can0` / `vcan` / `/opt/tros/humble` 就绪）；`NUCLEO-H723ZG`（M7）及线材待到货。
+  - **当前优先级**：严格按 [docs/roadmap.md](docs/roadmap.md) 冲刺 **M1（真机物理闭环 + Profiling）→ M2（端侧 BPU 隔离闭环）→ M3（AI-Native 工程治控门面）**。
 
 ## 2. 用户背景与协作约定（必须遵守）
 
 - **沟通与文档语言**：全程使用**中文**（对话回复、架构评审、ADR、文档及关键注释）。
-- **开发者画像与目标**：2 年车载 MCU 应用层开发背景（数字钥匙 / 车规 NXP 生态），具备前后端/数据库全栈与 BERT 时代 NLP/Transformer 研究背景。本项目核心目标是补齐**嵌入式底软体感、异构资源管理、SOA 系统架构大局观与 AI-Native Agent Harness 工程化能力**，最终交付具备真实展示与复用意图的完整作品。
-- **工程分工与边界**：
-  1. **不啃硬件画板与焊接**：外围传感器与底盘使用现成集成模块，不要求手画 PCB。
-  2. **不陷入电机 PID 调参细节**：M 核 100Hz/1kHz 底层运动闭环（抗饱和 PID、速度斜坡限制、编码器里程计解算）直接封装为接口干净的标准模块。
-  3. **不自造 OS 或传输中间件**：复用 `Zephyr RTOS`、`Linux`、`ROS 2`（DDS + `zenoh-bridge-ros2dds`）、`SocketCAN`、`TogetheROS.Bot`、`MCUboot`、`MCAP` 与 `foxglove_bridge`；仅编写薄且清晰的跨核网关与 SOA 编排适配层。
-  4. **用户核心把关项**：系统边界、接口契约、安全状态机、资源隔离、故障排查与 `Agent Harness` 设计；重大架构变动按 **RFC 评审**节奏对齐，鼓励质疑与双向 Review。
-  5. **AI 辅助下的稳态推进节奏（保留完整蓝图，不暴力砍功能）**：依托高阶 AI Coding 提速纯软件模块研发，但严格执行**“纯软沙盒全速先行 + 硬件单变量纵切点火 + `Zbus` 插件化逐个消化车规扩展”**，为物理硬件联调、实车数据采集与个人架构/波形消化留出 Review 带宽，防止被 LLM 架空。
-  6. **文档与设计必讲 Trade-off**：所有模块实现文档、架构评审与重要改动说明，不得只陈述最终结果，必须显式说明“有哪些备选方案、为何选择当前方案、付出了什么代价、什么条件下需要推翻重选”，确保用户持续吸收系统架构思考。
-  7. **白板先手设计模式（Whiteboard-First Mode，强制支持）**：新增核心子系统或重大架构决策（如 SOA `Service Registry`、双通道 `Arbiter`、触发式黑匣子、`Power Manager`、各类 ADR）时，**默认先由用户完成白板初稿设计**（或当用户说出“白板模式 / 考我 / 我先设计”时）：
+- **开发者画像与终极目标（2027 满三年跳槽用）**：2 年车载 MCU 应用层开发背景（数字钥匙 / 车规 NXP 生态），具备前后端与 NLP/Transformer 背景；目标岗位为**具身智能/机器人软件系统层（Linux/C++/中间件）、大厂 OS/RTOS 研发、外企芯片/系统岗（目标 40k~45k+）**。本项目核心使命是补齐此前大厂 RTOS Leader 面暴露出的**跨层系统架构设计经验**与**真机系统性能/排障实证**。
+- **工程分工与开发优先级红线**：
+  1. **不卷硬件电路与焊板子**：外围传感器与底盘使用现成免焊集成模块，主攻软件系统层、RTOS 子系统架构、Linux 调度/内存/零拷贝与端侧 AI 协同。
+  2. **不陷入电机 PID 调参细节**：M 核 100Hz/1kHz 底层运动闭环直接封装为接口干净的标准模块。
+  3. **不自造 OS 或传输中间件**：复用 `Zephyr RTOS`、`Linux`、`ROS 2`（DDS + `zenoh-bridge-ros2dds`）、`SocketCAN`、`TogetheROS.Bot`、`MCUboot`、`MCAP`；仅编写薄且清晰的跨核网关与系统编排层。
+  4. **用户核心把关项**：系统边界、接口契约、安全状态机、资源隔离、真机 Profiling 排障与 `Agent Harness` 设计；重大架构变动按 **RFC 评审**节奏对齐。
+  5. **停止堆砌纯软外围功能（聚焦 M1–M3 真机硬核里程碑）**：严禁再扩张花哨 Web 前端页面、纯软 Mock 或非核心外围脚本，避免仓库沦为“AI 生成纯软演示仓”；不做视觉模型训练，全部精力优先服务 `docs/roadmap.md` 中的三大真机实证里程碑。
+  6. **文档与设计必讲 Trade-off**：所有模块实现文档、架构评审与重要改动说明，不得只陈述最终结果，必须显式说明“有哪些备选方案、为何选择当前方案、付出了什么代价、什么条件下需要推翻重选”。
+  7. **白板先手设计模式（Whiteboard-First Mode，强制支持）**：新增核心子系统或重大架构决策时，**默认先由用户完成白板初稿设计**：
      - Agent **严禁抢先给出完整设计方案或接口代码**，仅提供需求场景、约束边界与待解问题；
-     - 待用户输出模块划分、核心接口签名（入参/出参/超时/错误码/并发归属）与 Trade-off 草案后，Agent 切换为**大厂 OS / 系统 Leader 压力面视角**，围绕故障边界、并发竞态、队列背压、掉电/OOM 异常路径与扩展性连续追问并点评；
-     - 待用户收敛拍板后，再由 Agent 高速落地正式代码、单测与 ADR 文档。
+     - 待用户输出模块划分、核心接口签名与 Trade-off 草案后，Agent 切换为**大厂 OS / 系统 Leader 压力面视角**追问并点评，待收敛拍板后再落地代码与文档。
+  8. **防“绿灯幻觉”协作铁律（Anti-Green-Light Audit，强制执行）**：凡涉及 **Zephyr 调度/内存/状态机、Linux RT 调度/中断/零拷贝、以及关键架构 Trade-off** 时：
+     - 必须简明讲清 **Why**（选型理由、放弃的替代方案、边界条件在哪）；
+     - **每完成一个小里程碑，Agent 必须切换大厂 OS/RTOS Leader 对用户发起 3~5 个深度追问抽查**，确认用户真正吃透底层机理后再进入下一步，杜绝“只有测试全绿但本人面试答不上来”。
 
 ## 3. 工程防崩铁律（Hard Rules）
 
@@ -61,14 +64,17 @@
 
 ## 4. 仓库导航与新对话启动清单
 
+- `docs/roadmap.md`：**2027 跳槽导向真机冲刺路线图（M1–M3 硬核里程碑、冻结边界与防绿灯抽查机制，优先级最高）**。
+- `docs/patterns-cheatsheet.md`：**系统架构 8 大经典组件速查与面试抽查题库**（开发碰到对应模块时从中抽题反考并更新掌握度打卡）。
 - `docs/architecture.md`：RFC-001 完整系统架构定稿、产品目标、接口契约、状态机与 P0–P5 路线图（**动手改动跨层架构前必读**）。
-- `docs/adr/`：架构决策记录（当前已含 `0001-p0-sandbox-and-protocol-contract.md`、`0002-mcore-stm32h723-selection.md`）。
+- `docs/rfc-002-incarnation.md`：RFC-002 `Incarnation`（AI-Native 赛博灵魂自适应受肉）架构规范。
+- `docs/adr/`：架构决策记录（当前已含 `0001` 协议契约、`0002` STM32H723 选型、`0003` 开放权衡草案）。
 - `docs/contracts/protocol.json`：CAN-FD 协议契约定义（v0.1.0）。
-- `tools/gen_protocol.py`：C / Python 双端编解码生成器。
-- `tools/check_all.py`：全仓只读静态红线检查 + 全量单测 + Mock SLO 一键门禁入口。
-- `firmware-zephyr/`：M-core Zephyr 固件（`Zbus` 通道、100Hz 控制与 200ms 看门狗、`native_sim.overlay`）。
-- `edge-ros2/`：A-core 网关与生成的 `omni_gateway.proto` 编解码包。
-- `docker/`：Linux `vcan0` + Zephyr `native_sim` + ROS 2 Humble 沙盒容器配置。
-- `harness/`：`Agent Harness` 压测脚本（`bench_ipc.py`）与 SLO 门禁。
-- `tests/`：P0 零依赖本地单元测试（`test_p0_sandbox.py`）。
-- `infra-platform/`：（后续阶段规划）Web 运维监控、MCAP 回放、OTA 控制台与 Agent 后端。
+- `tools/gen_protocol.py` / `tools/candecode.py` / `tools/check_all.py`：契约生成器、人类可读解码器与全仓只读门禁。
+- `firmware-zephyr/`：M-core Zephyr 固件（`Zbus` 通道、100Hz 控制与 200ms 看门狗、`native_sim.overlay`、`nucleo_h723zg.overlay`）。
+- `edge-ros2/`：A-core 实时网关（`proto.py`、`ServiceRegistry`、`MotionArbiter`、`LocalSafetyShield`、`RTGatewayCore`）。
+- `ops-agent/`：Container 3 黑匣子引擎（独立于 `RT-Gateway`，30s 触发式原子落盘）。
+- `docker/`：Linux `vcan0` 沙盒与 RDK X5 三容器隔离编排（`docker-compose.rdkx5.yml`）。
+- `harness/`：`bench_ipc.py`（RTT/看门狗基准）与 `glassbox_harness.py`（白盒实验账本与灵敏度探针）。
+- `tests/`：零依赖全量单元测试与负面路径守卫。
+- `infra-platform/`：Domain C Web 运维控制台骨架（纯标准库 `ControlPlaneService` + 薄 FastAPI/WS + 单页前端）。

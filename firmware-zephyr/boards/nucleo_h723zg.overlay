@@ -1,0 +1,56 @@
+/*
+ * NUCLEO-H723ZG (STM32H723ZGT6, Cortex-M7 @ 550MHz, 1MB Flash / 564KB RAM) 实板设备树预备配置
+ * 关联 ADR-0002：硬件到货后用于 P1 真机 FDCAN1 + MCUboot 双槽 OTA 点火。
+ *
+ * 物理接线前置约束（对应 TJA1051T/3 模块）：
+ *   - Nucleo-144 FDCAN1 默认引脚需按实际 ST Zio 引出确认（常见 PD0=RX, PD1=TX）；
+ *   - 本板不带板载 CAN 收发器，必须外接 3.3V 电平兼容 CAN-FD 收发器（如 TJA1051T/3）；
+ *   - 仲裁段 1Mbps / 数据段 5Mbps 需与 RDK X5 can0 (TCAN4550) 保持一致。
+ */
+
+/ {
+    chosen {
+        zephyr,canbus = &fdcan1;
+        zephyr,code-partition = &slot0_partition;
+    };
+};
+
+&fdcan1 {
+    status = "okay";
+    bitrate = <1000000>;       /* 仲裁段速率 1Mbps */
+    bitrate-data = <5000000>;  /* 数据段速率 5Mbps (CAN-FD BRS) */
+    sample-point = <875>;
+    sample-point-data = <750>;
+};
+
+/*
+ * STM32H723ZG 片上 1MB Flash 双区 OTA 分区规划（STM32H7 扇区擦除粒度为 128KB，因此各区必须 128KB 对齐）：
+ *   - boot_partition   (128KB): MCUboot 引导程序（验签与防变砖自动回滚）
+ *   - slot0_partition  (384KB): 主运行镜像区（Active Slot）
+ *   - slot1_partition  (384KB): OTA 下载缓冲与升级候选区（Secondary Slot）
+ *   - storage_partition(128KB): Zephyr NVS/Settings 掉电持久区（存 DTC 故障码与标定参数）
+ */
+&flash0 {
+    partitions {
+        compatible = "fixed-partitions";
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        boot_partition: partition@0 {
+            label = "mcuboot";
+            reg = <0x00000000 0x00020000>;
+        };
+        slot0_partition: partition@20000 {
+            label = "image-0";
+            reg = <0x00020000 0x00060000>;
+        };
+        slot1_partition: partition@80000 {
+            label = "image-1";
+            reg = <0x00080000 0x00060000>;
+        };
+        storage_partition: partition@e0000 {
+            label = "storage";
+            reg = <0x000e0000 0x00020000>;
+        };
+    };
+};

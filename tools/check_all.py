@@ -66,7 +66,7 @@ def check_shell_lf(root: Path) -> tuple[bool, str]:
 def _collect_allowed_local_roots(root: Path) -> set[str]:
     """收集仓库核心 Python 目录下的顶层包名与模块名，区分仓内自研模块与外部第三方依赖。"""
     allowed: set[str] = set()
-    search_bases = [root / "tools", root / "harness", root / "edge-ros2"]
+    search_bases = [root / "tools", root / "harness", root / "edge-ros2", root / "ops-agent"]
     for base in search_bases:
         if not base.exists():
             continue
@@ -101,7 +101,12 @@ def _extract_imports(py_file: Path) -> list[tuple[int, str, str]]:
 
 def check_core_stdlib_only(root: Path) -> tuple[bool, str]:
     """守卫核心域零第三方依赖红线，防止外部包污染 RT-Gateway、Harness 与代码生成器。"""
-    target_dirs = [root / "tools", root / "harness", root / "edge-ros2" / "omni_gateway"]
+    target_dirs = [
+        root / "tools",
+        root / "harness",
+        root / "edge-ros2" / "omni_gateway",
+        root / "ops-agent" / "ops_agent",
+    ]
     allowed_roots = sys.stdlib_module_names | _collect_allowed_local_roots(root)
     violations: list[str] = []
     scanned = 0
