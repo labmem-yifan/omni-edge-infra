@@ -13,6 +13,7 @@
 #include <zephyr/kernel.h>       /* k_uptime_get / k_msleep / k_msgq / K_THREAD_DEFINE */
 #include <zephyr/device.h>       /* DEVICE_DT_GET / device_is_ready */
 #include <zephyr/drivers/can.h>  /* can_send / can_add_rx_filter_msgq / CAN_FRAME_FDF | CAN_FRAME_BRS */
+#include <zephyr/drivers/gpio.h> /* 板载状态指示灯控制（绿灯 1Hz 存活、红灯 SAFE_STOP 告警） */
 #include <zephyr/logging/log.h>  /* Zephyr 日志宏 LOG_INF / LOG_WRN / LOG_ERR */
 #include <zephyr/zbus/zbus.h>    /* 静态零动态分配发布-订阅事件总线 */
 #include <string.h>              /* memcpy（避免非对齐指针强转引发 HardFault） */
@@ -66,6 +67,16 @@ CAN_MSGQ_DEFINE(can_rx_msgq, 16);
 
 /* M-core 发出底盘遥测帧的单调递增序列号（仅 Thread_Ctrl 单写者维护） */
 static uint16_t m_tx_seq = 0U;
+
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
+static const struct gpio_dt_spec status_led_green = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+static bool status_led_green_ready = false;
+#endif
+
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led2), okay)
+static const struct gpio_dt_spec fault_led_red = GPIO_DT_SPEC_GET(DT_ALIAS(led2), gpios);
+static bool fault_led_red_ready = false;
+#endif
 
 /* 打包并发送 0x201 (TLM_CHASSIS_FAST) 快速底盘遥测帧到 A-core */
 static void send_chassis_tlm(const struct zbus_motion_cmd *cmd,
@@ -126,6 +137,8 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
     ARG_UNUSED(p3);
 
     int64_t next_tick = k_uptime_get();
+    uint32_t ctrl_ticks = 0U;
+    bool led_state = false;
     while (true) {
         /* 累加绝对期望唤醒时刻，消除每次循环执行耗时引起的周期漂移 */
         next_tick += 10;
@@ -158,6 +171,24 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
         /* 发布裁决后的安全状态并发送本周期遥测（P1 后在此步前加入编码器读取与轮速闭环） */
         (void)zbus_chan_pub(&chan_safety_state, &safety, K_MSEC(2));
         send_chassis_tlm(&cmd, &safety);
+
+        ctrl_ticks++;
+        if ((ctrl_ticks % 100U) == 0U) {
+            LOG_INF("ctrl 100Hz alive: ticks=%u fsm=%u veto=0x%04x tx_seq=%u",
+                    ctrl_ticks, safety.fsm_state, safety.veto_mask, m_tx_seq);
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
+            if (status_led_green_ready) {
+                led_state = !led_state;
+                (void)gpio_pin_set_dt(&status_led_green, led_state ? 1 : 0);
+            }
+#endif
+        }
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led2), okay)
+        if (fault_led_red_ready) {
+            (void)gpio_pin_set_dt(&fault_led_red,
+                                  (safety.fsm_state == OMNI_FSM_STATE_SAFE_STOP) ? 1 : 0);
+        }
+#endif
 
         /* 睡到下一个 10ms 绝对时刻；若本次超帧则不额外睡眠立即赶帧 */
         int64_t sleep_ms = next_tick - k_uptime_get();
@@ -239,6 +270,19 @@ K_THREAD_DEFINE(bus_tid, 2048, bus_thread_fn, NULL, NULL, NULL, 3, 0, 0);
 
 int main(void)
 {
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
+    if (gpio_is_ready_dt(&status_led_green) &&
+        gpio_pin_configure_dt(&status_led_green, GPIO_OUTPUT_INACTIVE) == 0) {
+        status_led_green_ready = true;
+    }
+#endif
+#if DT_NODE_HAS_STATUS(DT_ALIAS(led2), okay)
+    if (gpio_is_ready_dt(&fault_led_red) &&
+        gpio_pin_configure_dt(&fault_led_red, GPIO_OUTPUT_INACTIVE) == 0) {
+        fault_led_red_ready = true;
+    }
+#endif
+
     /* 检查设备树绑定的 CAN 控制器是否初始化就绪 */
     if (!device_is_ready(can_dev)) {
         LOG_ERR("CAN device not ready");
@@ -246,8 +290,14 @@ int main(void)
     }
 
     /* 切换控制器为 CAN-FD 模式并启动总线收发 */
-    (void)can_set_mode(can_dev, CAN_MODE_FD);
-    (void)can_start(can_dev);
+    int rc = can_set_mode(can_dev, CAN_MODE_FD);
+    if (rc != 0) {
+        LOG_ERR("can_set_mode(CAN_MODE_FD) failed: %d", rc);
+    }
+    rc = can_start(can_dev);
+    if (rc != 0) {
+        LOG_ERR("can_start failed: %d", rc);
+    }
 
     /* 配置硬件级标准 11 位 ID 接收过滤器：只接收控制心跳 0x101 与管理请求 0x301，其余帧硬件直接丢弃 */
     const struct can_filter cmd_filter = {
@@ -262,9 +312,13 @@ int main(void)
     };
 
     /* 将两条过滤器直接绑定到 can_rx_msgq（ISR 回调自动由 Zephyr CAN 子系统托管） */
-    (void)can_add_rx_filter_msgq(can_dev, &can_rx_msgq, &cmd_filter);
-    (void)can_add_rx_filter_msgq(can_dev, &can_rx_msgq, &mgmt_filter);
+    int fid_cmd = can_add_rx_filter_msgq(can_dev, &can_rx_msgq, &cmd_filter);
+    int fid_mgmt = can_add_rx_filter_msgq(can_dev, &can_rx_msgq, &mgmt_filter);
+    if (fid_cmd < 0 || fid_mgmt < 0) {
+        LOG_ERR("can_add_rx_filter_msgq failed: cmd=%d mgmt=%d", fid_cmd, fid_mgmt);
+    }
 
-    LOG_INF("omni-edge-infra M-core P0 booted (watchdog=%dms)", OMNI_WATCHDOG_TIMEOUT_MS);
+    LOG_INF("omni-edge-infra M-core P0 booted (watchdog=%dms, rx_filters=%d/%d)",
+            OMNI_WATCHDOG_TIMEOUT_MS, fid_cmd, fid_mgmt);
     return 0;
 }

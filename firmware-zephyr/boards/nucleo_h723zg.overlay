@@ -11,11 +11,33 @@
 / {
     chosen {
         zephyr,canbus = &fdcan1;
-        zephyr,code-partition = &slot0_partition;
+        /*
+         * M1.2 第 1 拍单板直启阶段暂不切到 slot0_partition (0x08020000)：
+         * 未烧入 MCUboot 前若链接在 slot0，拖入 STLINK U 盘后芯片从 0x08000000 复位将找不到向量表。
+         * 第 2 拍启用 --sysbuild + MCUboot 双槽回滚时再通过独立 sysbuild/mcuboot overlay 切回 slot0_partition。
+         */
     };
 };
 
+/*
+ * 配置 PLL2 为 FDCAN 内核提供精确 80MHz 时钟（STLINK 8MHz HSE bypass: 8 / 4 * 120 / 3 = 80MHz），
+ * 可被 1Mbps 仲裁段与 5Mbps 数据段整除，消除波特率分频误差（nucleo_h723zg.dts 默认未配置 fdcan1）。
+ */
+&pll2 {
+    div-m = <4>;
+    mul-n = <120>;
+    div-p = <2>;
+    div-q = <3>;
+    div-r = <2>;
+    clocks = <&clk_hse>;
+    status = "okay";
+};
+
 &fdcan1 {
+    pinctrl-0 = <&fdcan1_rx_pd0 &fdcan1_tx_pd1>;
+    pinctrl-names = "default";
+    clocks = <&rcc STM32_CLOCK_BUS_APB1_2 0x00000100>,
+             <&rcc STM32_SRC_PLL2_Q FDCAN_SEL(2)>;
     status = "okay";
     bitrate = <1000000>;       /* 仲裁段速率 1Mbps */
     bitrate-data = <5000000>;  /* 数据段速率 5Mbps (CAN-FD BRS) */

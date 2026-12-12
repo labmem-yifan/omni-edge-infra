@@ -34,7 +34,7 @@
 | 模块 / 目录 | 角色定位 | 当前 P0 完成度 | 详细文档 |
 | :--- | :--- | :--- | :--- |
 | `docs/contracts/` + `tools/` | 单一真理源协议契约与 C/Python 双端代码生成器 | **已完备**：5 帧 CAN-FD 契约 + 零依赖生成器 | [protocol-and-codegen.md](./protocol-and-codegen.md) |
-| `firmware-zephyr/` | Domain A（M-core）Zephyr RTOS 安全控制固件 | **P0 骨架已落地**：Zbus、100Hz 看门狗、`CLEAR_FAULT` 恢复与应答；待接实板/PID/OTA | [firmware-zephyr.md](./firmware-zephyr.md) |
+| `firmware-zephyr/` | Domain A（M-core）Zephyr RTOS 安全控制固件 | **真机已点亮（M1.2 第 1 拍）**：`NUCLEO-H723ZG` 100Hz/FDCAN1/LED 已在真板跑通，待物理联调 `can0` 与 `MCUboot` | [firmware-zephyr.md](./firmware-zephyr.md) · [zephyr-bringup-sop.md](./zephyr-bringup-sop.md) |
 | `edge-ros2/` | Domain B（A-core）边缘网关与协议编解码包 | **核心神经中枢已落地**：`proto.py` + `ServiceRegistry` + `MotionArbiter` + `LocalSafetyShield` + `RTGatewayCore` | [edge-ros2.md](./edge-ros2.md) · [rt-gateway-core.md](./rt-gateway-core.md) |
 | `harness/` | AI-Native 压测与白盒调参门禁 | **白盒升级完成**：`bench_ipc.py` + `glassbox_harness.py`（白名单旋钮、灵敏度反证、自动回滚） | [harness.md](./harness.md) · [glassbox-harness.md](./glassbox-harness.md) |
 | `ops-agent/` | Container 3 黑匣子与运维代理 | **核心引擎已落地**：`TriggeredBlackboxRecorder`（64MB 环缓冲 + 前30s/后10s 原子落盘） | [ops-blackbox.md](./ops-blackbox.md) |
