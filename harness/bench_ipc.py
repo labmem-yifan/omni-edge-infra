@@ -207,7 +207,8 @@ class SocketCanTransport:
         self._sock.settimeout(timeout_s)
         try:
             raw = self._sock.recv(self.CANFD_FRAME_SIZE)
-        except TimeoutError:
+        except (TimeoutError, BlockingIOError):
+            # 当 timeout_s == 0.0 时 settimeout(0.0) 切为非阻塞模式，Linux SocketCAN 空队列返回 EAGAIN (BlockingIOError)
             return None
         can_id, length, _flags, data = struct.unpack(self.CANFD_FRAME_FMT, raw)
         # 屏蔽高位标准帧/错误帧/RTR 标志位，提取真实 11/29 位 CAN ID 并按 len 截取数据

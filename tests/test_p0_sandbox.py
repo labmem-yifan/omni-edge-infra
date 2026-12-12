@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "edge-ros2"))
 sys.path.insert(0, str(ROOT / "harness"))
 
 import gen_protocol  # noqa: E402
-from bench_ipc import MockMCoreSimulator, _canfd_discrete_len, run_benchmark  # noqa: E402
+from bench_ipc import MockMCoreSimulator, SocketCanTransport, _canfd_discrete_len, run_benchmark  # noqa: E402
 from omni_gateway.proto import (  # noqa: E402
     CAN_MTU_BYTES,
     CmdMotionHb,
@@ -83,6 +83,22 @@ class P0SandboxTests(unittest.TestCase):
         self.assertTrue(report.watchdog_tripped)
         self.assertTrue(report.fault_cleared)
         self.assertGreaterEqual(report.watchdog_trip_ms, 180.0)
+
+    def test_socketcan_recv_handles_nonblocking_eagain(self) -> None:
+        """验证 timeout_s=0.0 触发非阻塞模式且队列为空时，EAGAIN/BlockingIOError 返回 None 而不崩溃。"""
+        recorded_timeouts: list[float] = []
+
+        class _StubSocket:
+            def settimeout(self, timeout_s: float) -> None:
+                recorded_timeouts.append(timeout_s)
+
+            def recv(self, _bufsize: int) -> bytes:
+                raise BlockingIOError(11, "Resource temporarily unavailable")
+
+        transport = object.__new__(SocketCanTransport)
+        transport._sock = _StubSocket()  # type: ignore[assignment]
+        self.assertIsNone(transport.recv(0.0))
+        self.assertEqual(recorded_timeouts, [0.0])
 
 
 if __name__ == "__main__":
