@@ -1,0 +1,130 @@
+=== M2 RDK X5 BPU & ISOLATION BENCHMARK (2026-12-15 22:34:09) ===
+
+--- [Stage 0] Pre-Stress Thermal & Bridge Health ---
+=====================1=====================
+temperature-->
+	DDR      : 70.5 (C)
+70208
+	BPU      : 70.3 (C)
+	CPU      : 69.3 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1500	1500
+	cpu1: 300	1500	1500
+	cpu2: 300	1200	1500
+	cpu3: 300	1500	1500
+	cpu4: 300	1200	1500
+	cpu5: 300	1500	1500
+	cpu6: 300	1200	1500
+	cpu7: 300	600	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	93
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+Bridge pre-health: {"status": "ok", "uptime_s": 1027.7, "depth_frames": 8021, "jpeg_frames": 16040, "depth_hz": 7.81, "min_dist_m": 0.188, "closest_sector": "top_left", "closing_speed_m_s": 0.008, "depth_age_ms": 18, "jpeg_age_ms": 54, "jpeg_bytes": 58280}
+
+--- [Stage 1] 15s Concurrent Stress: BPU 98% + Core0-1 20MB Sync IO + Core2-5 4xCPU + Core6 cyclictest ---
+Core 0-1 20MB atomic oflag=sync blackbox write elapsed: 15137 ms
+Core 6 cyclictest (prio=80, 1ms interval, 15s under BPU+IO+4CPU stress):
+# /dev/cpu_dma_latency set to 0us
+T: 0 (20679) P:80 I:1000 C:  15000 Min:      7 Act:   47 Avg:   23 Max:     262
+Post-stress SoC status:
+=====================1=====================
+temperature-->
+	DDR      : 73.1 (C)
+72992
+	BPU      : 72.9 (C)
+	CPU      : 71.9 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1500	1500
+	cpu1: 300	1500	1500
+	cpu2: 300	1200	1500
+	cpu3: 300	1500	1500
+	cpu4: 300	1200	1500
+	cpu5: 300	1500	1500
+
+--- [Stage 2] Policy X: SIGKILL Stereo Perception while :8090 Bridge Survives ---
+Pre-kill POST /action (approach 0.45m/s): {"verdict": "VETOED", "primitive": "approach", "nominal_vx_mm_s": 450, "nominal_wz_mrad_s": 0, "vx_safe_mm_s": 0, "wz_safe_mrad_s": 0, "clamped": true, "shield_reasons": ["OBSTACLE_STOP_FORWARD"], "cbf": {"vx_m_s": 0.2755, "wz_rad_s": -0.06598, "intervened": true, "feasible": true, "min_h": 0.04217, "reason": "CBF_ACTIVE_PROJECTION"}, "min_dist_m": 0.193, "closest_sector": "top_left", "timestamp_ms": 2719812, "wall_time_iso": "2026-12-15T22:34:25", "model": "policy-x-pre", "cloud_latency_ms": null, "rationale": ""}
+Post-kill +700ms POST /action (approach 0.45m/s): {"verdict": "VETOED", "primitive": "approach", "nominal_vx_mm_s": 450, "nominal_wz_mrad_s": 0, "vx_safe_mm_s": 0, "wz_safe_mrad_s": 0, "clamped": true, "shield_reasons": ["PERCEPTION_STALE"], "cbf": {"vx_m_s": 0.0, "wz_rad_s": 0.0, "intervened": true, "feasible": false, "min_h": -1.0, "reason": "FAIL_CLOSED_PERCEPTION_STALE"}, "min_dist_m": 0.191, "closest_sector": "top_left", "timestamp_ms": 2720609, "wall_time_iso": "2026-12-15T22:34:26", "model": "policy-x-post", "cloud_latency_ms": null, "rationale": ""}
+Bridge post-kill /health (must remain alive): {"status": "ok", "uptime_s": 1044.2, "depth_frames": 8145, "jpeg_frames": 16287, "depth_hz": 7.8, "min_dist_m": 0.191, "closest_sector": "top_left", "closing_speed_m_s": -0.085, "depth_age_ms": 774, "jpeg_age_ms": 817, "jpeg_bytes": 58112}
+
+--- [Stage 3] BPU Model Quantization Benchmark (hrt_model_exec perf) ---
+[BPU-PERF] model=DStereoV2.5_int16.bin threads=1 frames=40
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.5_int16.bin --thread_num 1 --frame_count 40
+Frame count: 40,  Thread Average: 62.448189 ms,  thread max latency: 63.199001 ms,  thread min latency: 62.167000 ms,  FPS: 16.008728
+  Thread number is: 1
+  Frame count   is: 40
+  Frame totally latency is: 2497.927490 ms
+  Average    latency    is: 62.448189 ms
+  Frame      rate       is: 16.007434 FPS
+[BPU-PERF] model=DStereoV2.5_int16.bin threads=4 frames=80
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.5_int16.bin --thread_num 4 --frame_count 80
+Frame count: 80,  Thread Average: 242.875320 ms,  thread max latency: 248.009003 ms,  thread min latency: 63.568001 ms,  FPS: 16.156879
+  Thread number is: 4
+  Frame count   is: 80
+  Frame totally latency is: 19430.025391 ms
+  Average    latency    is: 242.875320 ms
+  Frame      rate       is: 16.156482 FPS
+[BPU-PERF] model=DStereoV2.5_int16_96.bin threads=1 frames=40
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.5_int16_96.bin --thread_num 1 --frame_count 40
+Frame count: 40,  Thread Average: 54.154072 ms,  thread max latency: 54.891998 ms,  thread min latency: 53.863998 ms,  FPS: 18.460497
+  Thread number is: 1
+  Frame count   is: 40
+  Frame totally latency is: 2166.162842 ms
+  Average    latency    is: 54.154072 ms
+  Frame      rate       is: 18.458792 FPS
+[BPU-PERF] model=DStereoV2.5_int16_96.bin threads=4 frames=80
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.5_int16_96.bin --thread_num 4 --frame_count 80
+Frame count: 80,  Thread Average: 210.430511 ms,  thread max latency: 215.306000 ms,  thread min latency: 55.493999 ms,  FPS: 18.647810
+  Thread number is: 4
+  Frame count   is: 80
+  Frame totally latency is: 16834.441406 ms
+  Average    latency    is: 210.430511 ms
+  Frame      rate       is: 18.647314 FPS
+[BPU-PERF] model=DStereoV2.4_int8.bin threads=1 frames=40
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.4_int8.bin --thread_num 1 --frame_count 40
+Frame count: 40,  Thread Average: 45.691776 ms,  thread max latency: 46.522999 ms,  thread min latency: 45.386002 ms,  FPS: 21.876848
+  Thread number is: 1
+  Frame count   is: 40
+  Frame totally latency is: 1827.671021 ms
+  Average    latency    is: 45.691776 ms
+  Frame      rate       is: 21.874347 FPS
+[BPU-PERF] model=DStereoV2.4_int8.bin threads=4 frames=80
+hrt_model_exec perf --model_file /opt/tros/humble/share/hobot_stereonet/config/DStereoV2.4_int8.bin --thread_num 4 --frame_count 80
+Frame count: 80,  Thread Average: 177.200714 ms,  thread max latency: 181.005997 ms,  thread min latency: 47.306000 ms,  FPS: 22.142424
+  Thread number is: 4
+  Frame count   is: 80
+  Frame totally latency is: 14176.056641 ms
+  Average    latency    is: 177.200714 ms
+  Frame      rate       is: 22.141712 FPS
+
+--- [Stage 4] Restore Cooler 10fps Stereo Pipeline + Verify :8090 Bridge ---
+Restored 10fps bridge health: {"status": "ok", "uptime_s": 1085.9, "depth_frames": 8150, "jpeg_frames": 16296, "depth_hz": 0.68, "min_dist_m": 0.194, "closest_sector": "top_left", "closing_speed_m_s": 0.043, "depth_age_ms": 105, "jpeg_age_ms": 23, "jpeg_bytes": 58808}
+Restored 10fps SoC thermal & BPU status:
+=====================1=====================
+temperature-->
+	DDR      : 59.4 (C)
+72553
+	BPU      : 58.8 (C)
+	CPU      : 57.9 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1200	1500
+	cpu1: 300	1200	1500
+	cpu2: 300	1200	1500
+	cpu3: 300	1200	1500
+	cpu4: 300	1200	1500
+	cpu5: 300	1200	1500
+	cpu6: 300	1200	1500
+	cpu7: 300	1200	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	57
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+
+=== BENCHMARK COMPLETE ===

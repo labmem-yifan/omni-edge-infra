@@ -38,7 +38,7 @@
 | `edge-ros2/` | Domain B（A-core）边缘网关与协议编解码包 | **核心神经中枢已落地**：`proto.py` + `ServiceRegistry` + `MotionArbiter` + `LocalSafetyShield` + `RTGatewayCore` | [edge-ros2.md](./edge-ros2.md) · [rt-gateway-core.md](./rt-gateway-core.md) |
 | `harness/` | AI-Native 压测与白盒调参门禁 | **白盒升级完成**：`bench_ipc.py` + `glassbox_harness.py`（白名单旋钮、灵敏度反证、自动回滚） | [harness.md](./harness.md) · [glassbox-harness.md](./glassbox-harness.md) |
 | `ops-agent/` | Container 3 黑匣子与运维代理 | **核心引擎已落地**：`TriggeredBlackboxRecorder`（64MB 环缓冲 + 前30s/后10s 原子落盘） | [ops-blackbox.md](./ops-blackbox.md) |
-| `docker/` | Mode B 仿真与 RDK X5 生产容器编排 | **双配置就绪**：`docker-compose.sandbox.yml` + `docker-compose.rdkx5.yml` | [docker-sandbox.md](./docker-sandbox.md) |
+| `docker/` | Mode B 仿真与 RDK X5 生产容器编排 | **双配置就绪**：`docker-compose.sandbox.yml` + `docker-compose.rdkx5.yml` | [docker-sandbox.md](./docker-sandbox.md) · [rdkx5-gs130w-stereonet-bringup-sop.md](./rdkx5-gs130w-stereonet-bringup-sop.md) |
 | `tests/` | 零依赖本地单元测试与负面边界守卫 | **全量扩展**：覆盖契约、门禁、Gateway 并发、黑匣子、白盒 Harness、解码器与控制面 | [tests.md](./tests.md) |
 | `infra-platform/` | Domain C Web 实时运维控制台骨架 | **可离线体验**：`ControlPlaneService` + 薄 FastAPI/WS + 单页暗黑前端 | [control_service.py](../../infra-platform/backend/control_service.py) |
 
