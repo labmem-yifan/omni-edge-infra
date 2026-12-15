@@ -1,0 +1,33 @@
+# RDK X5 (Sunrise 5 / BPU bayes-e) Edge ACT + FLARE 剪枝 QAT 模型编译配置 (Track 3)
+# 注意：
+#   1. RDK X5 必须使用 march: "bayes-e"，严禁误用 nash-e（S100/J6）或 bernoulli2（X3）；
+#   2. 模型双输入为 image (1x3x96x96) 与 state (1x2)，对应 Track 3 导出的静态 opset=11 ONNX；
+#   3. 校准集由 gen_ptq_calib.py 生成标准 float32 .npy（像素已在 [0, 1]），因此 preprocess_on 必须为 False，
+#      严禁设为 True 导致图像样本被二次除以 255.0 引起量化坍缩。
+
+model_parameters:
+  onnx_model: "track3_edge_act_pruned_qat_static.onnx"
+  march: "bayes-e"
+  working_dir: "./out_edge_act_bayese"
+  output_model_file_prefix: "track3_edge_act_bayese"
+
+input_parameters:
+  input_name: "image;state"
+  input_type_rt: "rgb;featuremap"
+  input_layout_rt: "NCHW;NC"
+  input_type_train: "rgb;featuremap"
+  input_layout_train: "NCHW;NC"
+  input_shape: "1x3x96x96;1x2"
+  norm_type: "data_scale;no_preprocess"
+  scale_value: 0.003921568627451   # 仅作用于推理运行期 rgb 输入 (1 / 255.0)
+
+calibration_parameters:
+  cal_data_dir: "./calib_images_96;./calib_state_2"
+  cal_data_type: "float32;float32"
+  preprocess_on: False
+  calibration_type: "max"
+
+compiler_parameters:
+  compile_mode: "latency"
+  optimize_level: "O3"
+  debug: False

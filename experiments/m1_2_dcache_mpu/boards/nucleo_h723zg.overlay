@@ -1,0 +1,26 @@
+/*
+ * NUCLEO-H723ZG M1.2 D-Cache / MPU 独立对照实验设备树叠加层
+ * 前置条件：
+ *   1. 本实验以单板裸跑方式烧录到 0x08000000 验证（不挂 MCUboot），因此必须删除默认 Flash 分区节点
+ *      防与历史双槽分区残留冲突；
+ *   2. STM32H723 通用 DMA1/DMA2 无法直接访问 CPU 私有的 DTCM (0x20000000)，必须将共享 DMA 缓冲
+ *      置于 AXI SRAM (0x24000000) 并通过 MPU ATTR_MPU_RAM_NOCACHE 划出无缓存物理区域。
+ */
+
+/ {
+    /*
+     * 从 AXI SRAM (512KB: 0x24000000 ~ 0x2407FFFF) 末端划出 64KB 作为 DMA 专用 Non-Cacheable 区。
+     * 代价：消耗 Cortex-M7 仅有的 16 个硬件 MPU Region 中的 1 项，且 CPU 访问该段无法享受 L1 D-Cache 加速。
+     */
+    sram_dma_nocache: memory@24070000 {
+        compatible = "zephyr,memory-region";
+        reg = <0x24070000 0x00010000>;
+        zephyr,memory-region = "SRAM_NOCACHE";
+        zephyr,memory-attr = <( DT_MEM_ARM(ATTR_MPU_RAM_NOCACHE) )>;
+    };
+};
+
+&flash0 {
+    /* 消除片上 Flash 默认固定分区残留，防止裸机/实验镜像链接地址与 slot0 发生冲突 */
+    /delete-node/ partitions;
+};

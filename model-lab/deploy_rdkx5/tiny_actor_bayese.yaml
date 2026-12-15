@@ -1,0 +1,28 @@
+# RDK X5 (Sunrise 5 / BPU bayes-e) Dreamer 蒸馏极小 Tiny Edge Actor (<150K) 编译配置 (Track 4)
+
+model_parameters:
+  onnx_model: "track4_tiny_actor_static.onnx"
+  march: "bayes-e"
+  working_dir: "./out_tiny_actor_bayese"
+  output_model_file_prefix: "track4_tiny_actor_bayese"
+
+input_parameters:
+  input_name: "image"
+  input_type_rt: "nv12"             # 真机对接 hobot_sensor / TROS.B 硬件解码零拷贝推荐 nv12
+  input_layout_rt: "NCHW"
+  input_type_train: "rgb"
+  input_layout_train: "NCHW"
+  input_shape: "1x3x112x112"
+  norm_type: "data_scale"
+  scale_value: 0.003921568627451
+
+calibration_parameters:
+  cal_data_dir: "./calib_images_112"
+  cal_data_type: "float32"
+  preprocess_on: True
+  calibration_type: "max"
+
+compiler_parameters:
+  compile_mode: "latency"
+  optimize_level: "O3"
+  debug: False
