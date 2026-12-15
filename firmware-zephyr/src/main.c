@@ -16,6 +16,7 @@
 #include <zephyr/drivers/gpio.h> /* 板载状态指示灯控制（绿灯 1Hz 存活、红灯 SAFE_STOP 告警） */
 #include <zephyr/logging/log.h>  /* Zephyr 日志宏 LOG_INF / LOG_WRN / LOG_ERR */
 #include <zephyr/zbus/zbus.h>    /* 静态零动态分配发布-订阅事件总线 */
+#include <zephyr/sys/atomic.h>   /* ISR 异步发送回调与线程间并发计数器 */
 #include <string.h>              /* memcpy（避免非对齐指针强转引发 HardFault） */
 
 #include "omni_proto.h"          /* 自动生成的 CAN-FD 跨核协议头，严禁手改 */
@@ -68,6 +69,26 @@ CAN_MSGQ_DEFINE(can_rx_msgq, 16);
 /* M-core 发出底盘遥测帧的单调递增序列号（仅 Thread_Ctrl 单写者维护） */
 static uint16_t m_tx_seq = 0U;
 
+/* CAN 异步发送统计：由 ISR 回调与 ctrl/bus 线程并发递增，须用原子操作 */
+static atomic_t m_can_tx_drop_cnt = ATOMIC_INIT(0);
+static atomic_t m_can_tx_err_cnt = ATOMIC_INIT(0);
+
+/*
+ * Zephyr can_send() API 约束：
+ *   - timeout=K_NO_WAIT 仅限制等待空闲硬件 TX 邮箱的时间；
+ *   - 若 callback==NULL，驱动拿到邮箱后会在内部信号量上 K_FOREVER 同步阻塞等待总线 ACK，
+ *     断线无 ACK（Error Passive 无限重传）时会永久卡死 100Hz 安全控制与看门狗线程。
+ *   - 必须传入非空异步回调，使邮箱满时立即返回 -EAGAIN，零阻塞放行看门狗检查。
+ */
+static void can_tx_async_cb(const struct device *dev, int error, void *user_data)
+{
+    ARG_UNUSED(dev);
+    ARG_UNUSED(user_data);
+    if (error != 0) {
+        atomic_inc(&m_can_tx_err_cnt);
+    }
+}
+
 #if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
 static const struct gpio_dt_spec status_led_green = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 static bool status_led_green_ready = false;
@@ -102,11 +123,14 @@ static void send_chassis_tlm(const struct zbus_motion_cmd *cmd,
     memcpy(tx_frame.data, &tlm, sizeof(tlm));
 
     /*
-     * 关键 Trade-off：必须使用 K_NO_WAIT 非阻塞发送！
-     * 如果物理总线被拔断（无 ACK）或对端未上线导致硬件邮箱满，阻塞等待会把 100Hz 安全控制线程拖死；
-     * 宁可丢弃这一帧瞬时遥测（10ms 后就有新帧），也绝不阻塞看门狗检查。
+     * 必须使用 K_NO_WAIT + 非空异步回调 can_tx_async_cb：
+     *   1. 禁止传 callback=NULL（否则在硬件邮箱已拿到但总线无 ACK 时会 K_FOREVER 阻塞等待）；
+     *   2. 邮箱满时立即返回 -EAGAIN 并累加 m_can_tx_drop_cnt，确保 100Hz 看门狗不被总线拖死。
      */
-    (void)can_send(can_dev, &tx_frame, K_NO_WAIT, NULL, NULL);
+    int rc = can_send(can_dev, &tx_frame, K_NO_WAIT, can_tx_async_cb, NULL);
+    if (rc != 0) {
+        atomic_inc(&m_can_tx_drop_cnt);
+    }
 }
 
 /* 打包并回发 0x302 (SYS_MGMT_RSP) 系统管理应答帧 */
@@ -126,7 +150,10 @@ static void send_mgmt_rsp(uint8_t msg_type, uint8_t status, uint16_t seq_id, uin
     tx_frame.dlc = can_bytes_to_dlc(sizeof(rsp)); /* 58B 自动向上映射到 CAN-FD 离散 DLC=64B */
     memcpy(tx_frame.data, &rsp, sizeof(rsp));
 
-    (void)can_send(can_dev, &tx_frame, K_NO_WAIT, NULL, NULL);
+    int rc = can_send(can_dev, &tx_frame, K_NO_WAIT, can_tx_async_cb, NULL);
+    if (rc != 0) {
+        atomic_inc(&m_can_tx_drop_cnt);
+    }
 }
 
 /* ---- Thread_Ctrl: 100Hz 实时安全裁判与运动闭环线程（优先级 2，高于 Thread_Bus） ---- */
@@ -174,8 +201,9 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
 
         ctrl_ticks++;
         if ((ctrl_ticks % 100U) == 0U) {
-            LOG_INF("ctrl 100Hz alive: ticks=%u fsm=%u veto=0x%04x tx_seq=%u",
-                    ctrl_ticks, safety.fsm_state, safety.veto_mask, m_tx_seq);
+            LOG_INF("ctrl 100Hz alive: ticks=%u fsm=%u veto=0x%04x tx_seq=%u tx_drop=%ld tx_err=%ld",
+                    ctrl_ticks, safety.fsm_state, safety.veto_mask, m_tx_seq,
+                    (long)atomic_get(&m_can_tx_drop_cnt), (long)atomic_get(&m_can_tx_err_cnt));
 #if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
             if (status_led_green_ready) {
                 led_state = !led_state;

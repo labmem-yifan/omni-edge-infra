@@ -1,0 +1,159 @@
+# OmniEdge 真机踩坑全集与面试高杀伤力战例手册（War Stories & Pitfalls）
+
+> **用途**：专门用于 2027 跳槽面试（具身智能/机器人系统层、Linux/RTOS、AI 系统岗）与技术交流“实战复盘”。  
+> **真实性铁律**：本文所有 **16 个踩坑战例** 均严格来自 `2026-12` 在 **D-Robotics RDK X5 (8GB) + GS130W 双目 + Colab L4 + Gemini 4** 上亲手排障的真实日志、报错与量化数据，**绝无任何编造指标**。
+
+---
+
+## 开篇：按面试场景速查“吹牛一句话”
+
+| 面试/交流高频问题 | 对应战例 | 一句话高密度话术（直接背） | 核心量化实证 |
+| :--- | :--- | :--- | :--- |
+| **硬件/BSP Bringup 怎么排错？** | 战例 #1~#3 | “双目上来全挂，我从 `i2cdetect` 物理总线定界 + `spdlog` 容器权限定位 + `EEPROM` 外参旋转矩阵逐层扒出来，免拆机用软件参数翻正左右目通道。” | 稳定输出 **`15.557 Hz`**，周期标准差 **`0.79 ms`**，`baseline = 0.079985 m` |
+| **为什么不能把云端大模型放进控制环？** | 战例 #7~#8 | “我们把 Gemini 4 真机接进 RDK X5 桌面闭环测过：云端成功一轮也要 **`9.3~9.6s`**，还有读超时和 `Free Tier 20 RPD` 限流；必须做成**事件触发 System 2 + 本地毫秒级 `LocalSafetyShield` / `2D ZCBF` 异步兜底**。” | 云端 **`9304.8 ms` (4142 tokens)** vs 端侧 **`<1 ms` 拦截** |
+| **怎么做端侧大模型/世界模型部署与 Profiling？** | 战例 #11~#13 | “小模型跑 L4 时光开 `BF16` 因为 Kernel Launch 成瓶颈反而比 `FP32` 慢 17%，上 `torch.compile` 算子融合才真正起飞；做 50% 结构化剪枝后参数压到 `27.9%`，但真机裸板 25fps BPU 跑满会冲到 **`77.9°C`**，必须做好热预算隔离。” | 显存 **`4521.8 MB → 1169.5 MB` (-74%)**，耗时 **`80.81 → 57.59 ms/step`**，编码器 **`438K → 122K`** |
+| **Linux 实时调度、并发锁、ROS 2 踩过什么深坑？** | 战例 #4、#15~#16 | “在厂商裁剪 `ftrace` 的 Linux 6.1.83 上用 `cyclictest + perf + /proc` 定位出核迁移与跨核 `mutex` 反转；在 ROS 2 视觉桥接里通过**锁外解析 + 不可变快照 + QoS 兼容原则**保住 A55 不被高频图像拖垮。” | 最大唤醒尾延迟 **`3098 μs → 48 μs` (64.5x)**，控制抖动 **`302 μs → 75 μs`** |
+
+---
+
+## 第一篇：硬件与嵌入式 Linux 驱动 Bringup（`RDK X5 + GS130W`）
+
+### 战例 #1：双目 MIPI FPC 排线盲插与 `i2cdetect` 逐总线物理定界
+- **现场报错**：接上 GS130W 启动 `mipi_cam` 报错 `[mipi_cam]: [init]->cap capture init failture.`；内核 `dmesg` 刷屏 `i2c_designware 341d0000.i2c: controller timed out` 与 `340f0000.i2c: controller timed out`。
+- **定位指令**：
+  ```bash
+  ls -l /sys/bus/i2c/devices/
+  sudo i2cdetect -y -r 4
+  sudo i2cdetect -y -r 6
+  dmesg | grep -i -e i2c -e mipi -e sc132 -e cam | tail -n 20
+  ```
+- **根因与解法**：
+  - RDK X5 两路 MIPI 座子物理映射到固定 I2C 控制器：`CAM1 (mipi_host0) → i2c-6 (341d0000.i2c)`、`CAM2 (mipi_host2) → i2c-4 (340f0000.i2c)`；
+  - 第一次两根排线均插反（触发 `controller timed out`）；翻正后二次排查发现 **`i2c-6` 已扫出 `0x33`（SC132GS）+ `0x50`（标定 EEPROM）**，而 **`i2c-4` 仍全 `--`**，精准锁定只需重插 `CAM2`，重插后 `i2c-4` 扫出 **`0x32`** 一次点亮。
+- **面试话术**：“碰到双目初始化失败别盲换线，先看原理图或 sysfs 找出 `mipi_host` 绑定的 I2C 控制器，用 `i2cdetect` 验证 Sensor 7-bit 从地址（`0x33`/`0x32`）和 `EEPROM (0x50)` 是否 ACK，能一分钟内把问题定界到物理层接触还是驱动软件。”
+- **面试官追问**：`i2c_designware controller timed out` 和扫出 `--`（NACK）有什么本质区别？
+  > **标准答**：`timed out` 多半是总线被拉死或上电/MCLK/I2C 引脚接反导致 SDA/SCL 电平异常总线锁死；全 `--` 则是总线电气畅通发了 Start+Addr，但从设备没复位/没供电或引脚未接触好导致无 ACK。
+
+### 战例 #2：厂商包硬编码 `/userdata/.roslog` 导致 4 个 ROS 2 节点集体自杀
+- **现场报错**：非 root 用户 `sunrise` 启动双目后，`stereonet_model_node`、`mipi_cam`、`hobot_codec_republish`、`websocket` 全部立刻 `exit code -6`：
+  `terminate called after throwing an instance of 'spdlog::spdlog_ex': Failed opening file /userdata/.roslog/...: Permission denied`。
+- **定位指令**：查看 `/opt/tros/humble/share/hobot_stereonet/launch/stereonet_model_web_visual.launch.py` 第 28 行。
+- **根因与解法**：厂商 launch 脚本硬编码了 `os.environ['ROS_LOG_DIR'] = '/userdata/.roslog'`，但 rootfs 默认没有对普通用户 `sunrise` 建目录并赋权。永久解法：`sudo mkdir -p /userdata/.roslog && sudo chown -R sunrise:sunrise /userdata/.roslog`。
+- **面试话术**：“厂商 BSP launch 脚本硬编码非标准日志路径把 `ROS_LOG_DIR` 指到只读或 root 专属 `/userdata` 分区，导致 `spdlog` 抛 C++ 未捕获异常直接 SIGABRT (`exit -6`)，属于典型的非 root 容器化部署前置坑。”
+
+### 战例 #3：EEPROM 标定矩阵 90° 旋转引发 `fx=0, baseline=nan` + 零拆机软件翻正左右目
+- **现场报错**：跑官方默认 `stereonet_model_web_visual_v2.5_int16.launch.py` 时，节点日志死循环告警：`Haven't received any camera info from topic /image_combine_raw/right/camera_info`，且内参全部显示 **`fx=0, fy=0, baseline=nan`**！接着又报 `top is not left image, please swap the mipi cables...`。
+- **定位指令**：
+  ```bash
+  ros2 topic echo --once /image_combine_raw/right/camera_info
+  ```
+- **根因与解法**：
+  - 抓包 `camera_info` 发现出厂 `EEPROM` 投影矩阵 `P` 旋转了 90°（`P[0]=0, P[1]=880.1, P[7]=70394.7`），而旧版非 component launch 漏传了 `mipi_rotation` 参数导致立体节点拒收标定矩阵；
+  - 改用官方零拷贝组件版 `stereonet_model_web_visual_component.launch.py`，透传 **`mipi_rotation:=90.0 mipi_lpwm_enable:=True`**，并在不动物理排线的前提下通过 **`mipi_channel:=0 mipi_channel2:=2`** 对调左右通道；
+  - **修复实测**：解出真实内参 `fx=248.912626, fy=161.061111, baseline=0.079985 m (~80mm), HFOV=104.245°`，`/StereoNetNode/stereonet_depth` 稳定 **`15.557 Hz`**（`std dev 0.79 ms`）。
+- **面试话术**：“双目深度节点显示 `fx=0 / baseline=nan` 时往往不是硬件坏了，而是 CameraInfo 的投影矩阵旋转方向与图像流不匹配被算法端丢弃；另外物理 FPC 排线左右接反时不需要冒险带电重拔，直接通过 MIPI host channel 参数做逻辑映射对调即可。”
+
+### 战例 #4：深度话题真实编码 `mono16`（小端 uint16 mm）与 ROS 2 QoS 兼容坑
+- **现场事实**：直接用 `ros2 topic echo --once --no-arr /StereoNetNode/stereonet_depth` 实查，输出居然是 **`encoding: mono16`、`width: 640`、`height: 352`、`step: 1280`、`is_bigendian: 0`**（小端 uint16 毫米），而非一般教程默认假设的 `16UC1` 或 `32FC1`（浮点米）。
+- **根因与解法**：在 [depth_grid_core.py](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/depth_grid_core.py#L64-L116) 中显式兼容 `mono16`/`16UC1`/`32FC1` 并校验 `is_bigendian` 与 `step`；同时在 [rdkx5_stereo_bridge.py](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/rdkx5_stereo_bridge.py#L251-L256) 订阅侧统一用 `ReliabilityPolicy.BEST_EFFORT + DurabilityPolicy.VOLATILE`（DDS 中 `BEST_EFFORT` 订阅者可同时匹配 `RELIABLE` 和 `BEST_EFFORT` 发布者，反之则会静默收不到一帧数据）。
+- **面试官追问**：ROS 2 里为什么推荐传感器消费者用 `BEST_EFFORT` 而不是 `RELIABLE`？
+  > **标准答**：一是因为 DDS 兼容矩阵下 `BEST_EFFORT` Sub 能同时兼容 `RELIABLE` 和 `BEST_EFFORT` Pub，不会因为 QoS 不匹配静默断流；二是在无线或高频视觉流下，`RELIABLE` 重传旧帧会制造队头阻塞和无意义延迟，机器人只关心最新一帧。
+
+### 战例 #5：裸板跑满 `DStereoV2.5_int16` 升温实证（`44°C → 67°C → 77.9°C`）
+- **现场实测数据**：
+  - 刚开机空载：`DDR 45.0°C / BPU 44.0°C / CPU 44.0°C`
+  - 刚点亮 `DStereoV2.5_int16 (25fps)`（`bpu0=1000MHz, ratio=100%`）：`DDR 67.0°C / BPU 66.8°C / CPU 65.7°C`
+  - 连续运行数十分钟后（`sudo hrut_somstatus`）：**`DDR 77.9°C / BPU 77.6°C / CPU 76.5°C`**（`bpu0 ratio=98%`）
+- **工程权衡**：由于物理排线安装后暂时无法把主板塞回黑色金属散热框（强塞会压折 FPC 排线），裸板 + 单风扇持续满载 `bpu0=100%` 会逼近 `80°C` 热节流线；因此后续 M2 多模型并发或长期挂机时，必须通过 `mipi_image_framerate:=10.0` 降帧、换量化版 `v2.4_int8` 或加风道将结温压回安全区间（详见 [docs/kb/03-power-thermal-electrical-engineering.md](../kb/03-power-thermal-electrical-engineering.md)）。
+
+---
+
+## 第二篇：云边多模态世界大脑（`Gemini 4`）闭环实测踩坑
+
+### 战例 #6：`gemini-4-hydrogen` 默认高思考耗尽 `max_output_tokens`，吐出 `status: "incomplete"`
+- **现场报错**：首次打通 Gemini 4 REST API（`POST /v1beta/interactions`），每轮实耗时 **`6910.8 ms ~ 7558.2 ms`**、消耗 **`4392 ~ 4398` tokens**，但响应体 `status="incomplete"` 且 **缺少 `steps` 列表**，客户端本地全部触发 `Fail-Closed halt`。
+- **根因定位**：查官方 Gemini Docs MCP 确认 `gemini-4-hydrogen` / `gemini-4-neon` 在 Interactions API 上默认 **`thinking_level="high"`**；我们最初配的 `max_output_tokens=1024` 全被模型内部链式思考（Thinking）吞掉，还没来得及输出 `model_output` JSON 就因达上限截断。
+- **解法**：在 [pc_gemini_world_brain.py](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/pc_gemini_world_brain.py#L148-L163) 显式设置 `generation_config: {"thinking_level": "low", "max_output_tokens": 4096}`（同时遵守 Gemini 4 规范不传已废弃的 `temperature`/`top_p`/`top_k`），并在 `extract_interaction_text()` 兼容 `outputs` 并打印 `status/keys` 方便定位。
+
+### 战例 #7：云端 VLM 真机 9.5 秒尾延迟与 50% 读超时——实锤“异步事件触发 + 端侧保底”架构必要性
+- **现场真实跑批数据**（账本 [world_brain_20261215_222359.jsonl](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/logs/world_brain_20261215_222359.jsonl)）：
+  - **Cycle 2（成功）**：耗时 **`9304.8 ms` / `4142` tokens**，识别出 `手掌@mid_center:0.15m, 人员躯干@bot_center:0.15m` → 输出 `CRITICAL / halt`；
+  - **Cycle 5（成功）**：耗时 **`9638.0 ms` / `4800` tokens**，识别出 `人员手臂@bot_left:0.17m, 人员躯干@bot_center:0.27m` → 输出 `CRITICAL / halt`；
+  - **Cycle 1 / 3 / 4（超时）**：代理链路出现 `The read operation timed out`（30s），与此同时 **Cycle 3 本地 2D ZCBF 已在毫秒级测出逼近速度 `+0.105 m/s` 并主动投影出后退躲避指令 `vx=-0.37444 m/s, wz=-0.18967 rad/s`**！
+- **解法与系统论点**：新增 **`--trigger-delta-m`**（仅当最近障碍扇区切换或最小深度变化超过阈值才调云端），其余时间全部由本地 [LocalSafetyShield](file:///d:/Projects/omni-edge-infra/edge-ros2/omni_gateway/safety_shield.py) 与 `2D ZCBF` 毫秒级把关。
+- **A/B 实测对比：`gemini-4-hydrogen` (2帧) vs `gemini-3.5-flash-lite + 事件触发` (1帧)**（账本 [world_brain_20261215_223728.jsonl](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/logs/world_brain_20261215_223728.jsonl)）：
+  - `gemini-4-hydrogen` (`thinking=low`, 2帧)：耗时 **`9304.8 ~ 9638.0 ms`**，Token **`4142 ~ 4800`**，50% 轮次读超时；
+  - `gemini-3.5-flash-lite` (`thinking=minimal`, 1帧, `--trigger-delta-m 0.20`)：
+    - Cycle 1（首次冷启动+代理建立）：**`21009.5 ms`** / **`1795 tokens`**，准确给出 `backup (vx=-0.15)`（`ZCBF` 同步算出 `vx=-0.16418`）；
+    - Cycle 2（扇区从 `top_left → bot_left` 切换触发）：**`6844.7 ms`** / **`1802 tokens`**（Token 省 **~60%**，给出 `backup -0.2 m/s`）；
+    - Cycle 3 / Cycle 4（障碍保持在 `bot_left`，距变动 `< 0.20m`）：事件过滤命中，云端耗时与 Token **`0.0 ms / 0`**（本地保持 `9.64 Hz` 深度监控与护栏裁决）。
+- **核心工程洞察**：哪怕切到 `3.5-flash-lite + minimal`，跨代理公网链路仍有 **`6.8s ~ 21s`** 的随机长尾延迟；所以真正省钱省延迟的本质不是“换小一点的云端模型”，而是 **`--trigger-delta-m` 事件触发稀疏调用（静态场景 0 消耗）+ 端侧护栏本地兜底**。
+- **面试话术**：“我们做过真机端云 A/B 实测：旗舰多帧 `9.3~9.6s / ~4500 tokens`，轻量单帧经代理也还要 `6.8s`（首连长尾 `21s`）且 `1800 tokens`；加入扇区/深度事件触发后静态帧直接降为 **`0ms / 0 tokens`** 复用语义缓存，所有安全风险由端侧 `LocalSafetyShield` 与 `2D ZCBF` 在 1ms 内闭环吸收。”
+
+### 战例 #8：AI Studio `Free Tier 20 RPD` 与消费端 Google AI Ultra 订阅完全隔离
+- **现场报错**：Cycle 6 触发 `HTTPError 429: Rate limit exceeded for model gemini-4-hydrogen (limit: 20 requests per day on Free Tier)`。
+- **根因与解法**：网页端/IDE 端的 Google AI Ultra 会员配额**不继承**给 AI Studio Developer API Key；若按 3 秒定频轮询，2 分钟就把旗舰模型一天 20 次的免费配额打光。
+  - **工程解法**：① `--trigger-delta-m` 事件触发节流（静态场景跳过云端请求）；② 收紧重试逻辑仅针对 `HTTP 503`，不对每日配额耗尽的 `429` 无效重试；③ 高频测试切 `--model gemini-3.5-flash-lite --thinking-level minimal --burst 1`。
+
+### 战例 #9：本地代理（`127.0.0.1:7897`）误劫持板卡局域网 `192.168.128.10`
+- **现场背景**：Windows 上位机访问 Gemini API 必须走本地代理 `127.0.0.1:7897`，而 RDK X5 在直连局域网 `192.168.128.10:8090`；如果直接走系统全局代理或单一 HTTP 客户端，局域网请求会被代理工具拦截超时。
+- **解法**：在 [pc_gemini_world_brain.py](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/pc_gemini_world_brain.py#L614-L620) 内置硬隔离双客户端——`lan_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))` 强制直连板卡，`cloud_opener` 才自动探测环境变量或 `127.0.0.1:7897`。
+
+### 战例 #10：双目飞点噪点、全盲区不续命与 1D vs 2D 安全护栏联合实战
+- **真机实测与边界设计**：
+  - 双目视觉面对纯白墙/强反光边缘偶发 1~2 颗 `0.16m` 飞点，如果直接对像素取 `min()` 会引发频繁幽灵急刹；[parse_depth_grid()](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/depth_grid_core.py#L51-L61) 对每个扇区要求有效像素占比 `>= 5%` 且取 **`p10`（10% 分位数）**，过滤单点飞噪又保留突出物体前缘；
+  - 当贴脸 `<0.15m` 或全帧无效（`min_dist_m is None`）时，[update_depth()](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/depth_grid_core.py#L240-L256) **故意不调用 `self._shield.update_observation()` 续命**，让 `LocalSafetyShield` 在 500ms 后自动触发 `PERCEPTION_STALE` 全轴锁零；
+  - 当手伸到镜头前 `0.189m @ top_left`、Mock 激进探针强行下发 `approach 0.6 m/s` 时，RDK X5 本地护栏实测直接返回 **`[VETOED] (0, 0) ['OBSTACLE_STOP_FORWARD']`**，同时 2D ZCBF 计算出绕行方案 `vx=0.16981 m/s, wz=-0.16365 rad/s`（向较空旷的右侧转向绕开）。
+
+---
+
+## 第三篇：GPU 训练、剪枝与端侧部署工具链（`Colab L4 + PyTorch 2.9`）
+
+### 战例 #11：L4 上只开 `BF16` 反而比 `FP32` 更慢（`80.81 → 94.34 ms/step`）
+- **现场真实 Profiling 数据**（Colab `NVIDIA L4 23.7GB`，详见 [docs/study/world-model-edge-compression-handbook.md](../study/world-model-edge-compression-handbook.md)）：
+  - `FP32_Baseline`：**`80.81 ms/step`** | Peak VRAM: **`4521.8 MB`**
+  - `BF16_FusedAdam`：**`94.34 ms/step`**（**慢了 16.7%**）| Peak VRAM: **`1786.2 MB`**
+  - `BF16_Compiled`（叠加 `torch.compile`）：**`57.59 ms/step`**（最快）| Peak VRAM: **`1169.5 MB`**（**显存暴降 74%**）
+- **根因**：对轻量端侧世界模型（~438K 参数 Encoder + 小 Dynamics），算子很小、处于 **Kernel Launch / Memory-bandwidth bound**；单纯加 `BF16` autocast 与 dtype 转换引入了大量小算子发射开销，反超计算收益；叠上 `torch.compile` 做 Triton 算子融合把十几个小 kernel 焊成几个大 kernel 后，才同时把延迟和显存双双打下来。
+
+### 战例 #12：PyTorch 2.9 默认 ONNX Exporter 缺 `onnxscript` 崩溃
+- **现场报错**：`torch.onnx.export(...)` 抛出 `ModuleNotFoundError: No module named 'onnxscript'`。
+- **根因与解法**：PyTorch 2.9 起把默认 ONNX 导出切成了依赖 `onnxscript` 的 `torch.export` Dynamo 路径；而面向地瓜 RDK X5 `OpenExplorer / hb_mapper` 部署本来就需要旧版 **静态图 TorchScript 路径 + `opset_version=11` + `dynamo=False`**（不支持动态控制流），显式传 `dynamo=False` 既免装多余包又匹配车端 BPU 编译器要求。
+
+### 战例 #13：50% 结构化剪枝后 `dyn_loss` 反降（`0.0934 → 0.0826`）与 JEPA 防坍塌观测
+- **现场实测数据**：
+  - Full Student：Encoder **`438,240`** 参数，`dyn_loss = 0.0934`，`Latent Std = 1.041`
+  - 50% 通道剪枝微调后：Encoder **`122,448`** 参数（压缩比 **`27.9%` / 砍掉 72.1%**），`dyn_loss` 反降至 **`0.0826`**，`Latent Std = 1.036`（未坍塌，远离 0）
+- **面试注意点**：“剪枝微调后 loss 更低不是因为剪枝‘增强了表达’，而是先经过 25 epoch 预热 + 再做 18 epoch 微调收敛（总有效步数更长，且在简单环境里小通道有正则化防过拟合效果）；同时用 `z.detach()` 把诊断用 Decoder 的梯度完全隔断，确保视觉重建像素误差不污染 JEPA 潜空间。”
+
+---
+
+## 第四篇：跨端联调、并发锁与宿主实时性踩坑
+
+### 战例 #14：Windows PowerShell 调 `ssh.exe` 的“三连坑”
+1. **双引号内管道 `|` 拆包**：在 Windows 下执行 `ssh user@host "grep -E \"a|b\""` 会被 `ssh.exe` 截断成远端执行 `bash: b: 未找到命令` → 改用 `grep -e a -e b` 或 `scp` 脚本上板运行；
+2. **`pkill -f` 自杀**：在 `ssh host "bash -lc 'pkill -f my_script; ...'"` 中，`bash -lc` 自己的命令行里就包含 `my_script` 字符串，结果把自己当前 SSH 会话连锅杀掉 → 改用 `killall -9 <精确二进制名>` 或 PID 文件/首字母中括号 `[m]y_script`；
+3. **PowerShell 抢先展开 `$(...)`**：`ssh host "bash -lc '... $(cat /tmp/x.pid) ...'"` 中，`$(...)` 被本地 PowerShell 提前执行，报错 `D:\tmp\x.pid 不存在` → 远端命令全部用单引号包裹或写 `.sh` 文件传过去跑。
+
+### 战例 #15：Linux 非实时/带载下的尾延迟排障 + Windows 宿主定时器抖动实证
+- **Windows 宿主实证**：运行全仓只读门禁 `python -B tools/check_all.py` 时，Mock 100Hz 闭环偶尔触发 1 次 `drop_count 3 exceeded 2% threshold`（重试恢复 `drop=0, p99=10.728ms`），直观展示通用 OS 后台抢占与用户态 `sleep` 在无实时调度器保证下的尾延迟不可控。
+- **RDK X5 Linux 真机实证（见 [case-01-rdkx5-rt-scheduling.md](../profiling/case-01-rdkx5-rt-scheduling.md)）**：
+  - 在 `Linux 6.1.83 SMP PREEMPT`（厂商 BSP 裁剪关闭了 `ftrace`）8 核 `stress-ng` 压测下，用 `cyclictest + perf stat + /proc/<pid>/task/*/status` 组合破案：
+    - `cpuset` 独占 `Core 6-7` + `SCHED_FIFO 80` + `mlockall` 把最大唤醒尾延迟从 **`3098 μs` 压到 `48 μs`（64.5 倍）**；
+    - 抓出“只绑控制线程却漏绑收包 `rx` 线程”导致的跨核 `g_state_mtx` 互斥锁争抢与核迁移（`cpu-migrations=13`），将 `rx` 迁回隔离核后 `max_ctrl_jitter_us` 从 **`302 μs → 75 μs`（4 倍收敛）**。
+
+### 战例 #16：ROS 2 传感回调与 HTTP 服务线程的锁粒度设计
+- **工程防崩点**：在 [rdkx5_stereo_bridge.py](file:///d:/Projects/omni-edge-infra/experiments/m2_world_brain/rdkx5_stereo_bridge.py#L66-L150) 中：
+  - `on_depth()` **绝不**在 `with self._lock:` 里执行 `parse_depth_grid()`，而是锁外解析、锁内仅替换不可变对象引用并追加定长队列；
+  - 叠加 `depth_interval_ms=90`（~10Hz 限频），防止 `15.56Hz` 深度回调和上位机 `/snapshot` HTTP 拉取互相锁死，把 A55 CPU 额外开销压在极低水平，不抢 `bpu0` 与 `hobot_stereonet` 主线。
+
+### 战例 #17：BPU 多线程假并行陷阱与 `25fps → 10fps` 降帧温控实测
+- **现场压测数据**（RDK X5 `hrt_model_exec perf`，原始报告 [2026-12-15-rdkx5-bpu-isolation-report.txt](file:///d:/Projects/omni-edge-infra/experiments/m2_bpu_profile/2026-12-15-rdkx5-bpu-isolation-report.txt)）：
+  - `DStereoV2.5_int16.bin`：`thread=1` 平均 **`62.45 ms` / `16.01 FPS`**；开到 `thread=4` 时吞吐只微涨到 **`16.16 FPS`（+0.9%）**，单次队列等待延迟却暴涨近 4 倍（**`242.88 ms`**）；
+  - `DStereoV2.4_int8.bin`：`thread=1` 达到 **`45.69 ms` / `21.88 FPS`**，比 INT16 吞吐高 **36.7%**、延迟低 **26.8%**；
+  - 从 `25fps` 切换到 `10fps` 后，实测 **`bpu0 ratio` 从 `93%~100%` 降到 `57%`**，裸板 `DDR/BPU/CPU` 温度从 **`73.1 / 72.9 / 71.9°C`**（峰值曾达 `77.9°C`）降至 **`59.4 / 58.8 / 57.9°C`**（立降 **~14°C**，释放 ~43% BPU 余量）。
+- **面试话术**：“单核 BPU 上给重模型盲目开多线程（`thread=4`）不会提高真机 FPS，只会让帧在硬件队列里排队导致端到端延迟暴涨 4 倍；正确的工程手段是换 INT8 量化模型 + 单线程流水线 + 控制输入帧率留足算力与热余量。”
+
+### 战例 #18：Bash `set -eo pipefail` 遇到 `head -n 22` 的 `SIGPIPE` 静默崩溃 + 三域并发 `262μs` 隔离验证
+- **脚本冷坑**：压测脚本首版写了 `set -eo pipefail`，执行 `sudo hrut_somstatus | head -n 22` 时，`head` 读完 22 行立即关闭管道，内核向 `hrut_somstatus` 发 `SIGPIPE`（退出码 `141`），`pipefail` 直接判定命令失败并让整个自动化脚本中途退出。去掉 `pipefail` 改用 `set -e`（或先读全输出）后稳定跑通。
+- **并发隔离硬实证**：在 BPU `93%` 满载 + `Core 0-1` 同步执行 20MB `oflag=sync` 黑匣子写盘（实测耗时 **`15,137 ms`**）+ `Core 2-5` 四核 `stress-ng` 满载下，`Core 6` 上的 `cyclictest (prio=80, 15,000 次)` 最大唤醒尾延迟仍被锁在 **`262 μs`**（`Avg=23 μs, Min=7 μs`）；随后 `SIGKILL` 击杀全部视觉节点，`:8090` 安全网关存活且 `+700ms` 内自动从 `OBSTACLE_STOP_FORWARD` 切换为 `PERCEPTION_STALE` 全轴锁零。

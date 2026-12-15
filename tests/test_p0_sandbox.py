@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -99,6 +100,19 @@ class P0SandboxTests(unittest.TestCase):
         transport._sock = _StubSocket()  # type: ignore[assignment]
         self.assertIsNone(transport.recv(0.0))
         self.assertEqual(recorded_timeouts, [0.0])
+
+    def test_firmware_can_send_uses_async_callback(self) -> None:
+        """回归守卫：firmware-zephyr/src/main.c 中所有 can_send() 必须传非空异步回调，严禁 NULL 同步阻塞。"""
+        main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
+        self.assertIn("can_tx_async_cb", main_c)
+        calls = re.findall(r"can_send\s*\([^;]+\)", main_c)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertIsNone(
+            re.search(r"can_send\s*\([^;]*,\s*NULL\s*,\s*NULL\s*\)", main_c),
+            "Found blocking can_send(..., NULL, NULL) which stalls Thread_Ctrl on ACK-less CAN bus",
+        )
+        for call in calls:
+            self.assertIn("can_tx_async_cb", call)
 
 
 if __name__ == "__main__":
