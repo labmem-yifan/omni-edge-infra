@@ -81,3 +81,30 @@
 | `with self._lock:` | `pthread_mutex_lock(&m); ... pthread_mutex_unlock(&m);`（出作用域自动解锁） |
 | `deque.popleft()` | 环形队列头指针弹出最旧元素（O(1)） |
 | `os.replace(tmp, target)` | POSIX `rename(tmp, target)` 原子改名系统调用 |
+
+
+---
+
+## 四、M1+M2 真机实证硬核抽查题（2026-12-16，待打卡）
+
+> 来源：今晚在 `RDK X5 + GS130W + 5Mbps CAN-FD + STM32H723` 实板上亲手跑通的三域闭环、内核 OOM 隔离与双 BPU 连续 MPPI+ZCBF 架构。状态清晰、精神足时逐题拆解并用 `[x]` 打卡，全部对应真实面试高频追问：
+
+- [ ] **Q1（Linux 内核 cgroup v2 + OOM 隔离边界）**  
+  用 `systemd-run --scope -p AllowedCPUs=2-5 -p MemoryMax=256M -p MemorySwapMax=0` 压测 OOM 时，为什么必须加上 **`MemorySwapMax=0`**？如果忘了禁用 Swap，`Core 2-5` 上那 240MB 内存泄漏会如何通过内核页回收/IO 把 `Core 6-7` 上的 `SCHED_FIFO 70` 实时控制环拖进高抖动？  
+  *(实证出处：[2026-12-16-cgroup-oom-isolation-live.txt](../experiments/m1_m2_full_loop/logs/2026-12-16-cgroup-oom-isolation-live.txt))*
+
+- [ ] **Q2（异构零拷贝与 RDK X5 硬件 JPU/BPU 管线）**  
+  本轮把 `/StereoNetNode/rectify_left_image`（标准 ROS `Image nv12`）喂给 `YOLOv12n`（只认 `/hbmem_img` 共享内存）时，串联了 `hobot_codec_encode (nv12→jpeg)` + `hobot_codec_decode (jpeg→/hbmem_img)` 才跑通双 BPU 并发。这条链路中发生了几次 CPU 拷贝与硬件 JPU 搬运？若追求极致低延迟与零有损压缩，工程上应该如何改造？  
+  *(实证出处：[case-03-m2-bpu-isolation-plan.md](./profiling/case-03-m2-bpu-isolation-plan.md#L172-L185))*
+
+- [ ] **Q3（连续 Action Chunk + 动态 ZCBF 安全兜底）**  
+  当 [canfd_chunk_executor.py](../experiments/m2_continuous_brain/canfd_chunk_executor.py) 以 100Hz 线性插值消费 1.0s 的连续 `ActionChunk` 时，假设突发 300ms 视觉延迟（尚未触发 500ms `PERCEPTION_STALE`），此时车体实际靠哪两道独立数学/状态约束同时保证“不撞上新出现的障碍物”且“速度不剧烈跳变画龙”？另外为什么要把表面点外推 `+obs_radius` 圆心再喂给 `DynamicObstacle`？  
+  *(实证出处：[continuous_mppi_planner.py](../experiments/m2_continuous_brain/continuous_mppi_planner.py#L229-L238))*
+
+- [ ] **Q4（CAN-FD 物理时钟域与用户态接收排空 / 拍频误差）**  
+  实板上 `can0` 误码 `berr-counter tx 0 rx 0`、STM32 `tx_drop` 冻结为零，为何不排空队列的 `bench_ipc.py` 仍会统计出 `34~45/300` 丢帧，而每拍先做非阻塞 `drain_rx()` 的 [canfd_vision_bridge.py](../experiments/m1_m2_full_loop/canfd_vision_bridge.py) 能拿到 `1000/1004, crc_errors=0` 的真零丢帧？`TCAN4550` 在 `clock 20000000` (20MHz) 下为何不能配 `sample-point 0.875`？  
+  *(实证出处：[case-02-m7-canfd-mcuboot-dcache-plan.md](./profiling/case-02-m7-canfd-mcuboot-dcache-plan.md#L66-L95))*
+
+- [ ] **Q5（分级熔断边界：Policy X vs Policy Y + M7 硬件 Veto）**  
+  为什么 `AI-Perception` 崩了只走 **Policy X**（网关 `LocalSafetyShield` 超时 500ms 锁零保心跳，M7 退回 `IDLE_LOCKED` 不拉红灯），而 `RT-Gateway` 自己被 `SIGSTOP`/死锁才走 **Policy Y**（M7 在 200ms 后硬件看门狗切入 `SAFE_STOP + veto=0x0001` 并触发黑匣子原子落盘）？为何网关一旦见到 M7 `SAFE_STOP` 必须置位 `_lease_vetoed` 禁止自动复飞？  
+  *(实证出处：[2026-12-16-policy-xy-live.txt](../experiments/m1_m2_full_loop/logs/2026-12-16-policy-xy-live.txt))*
