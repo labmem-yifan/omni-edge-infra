@@ -1,0 +1,88 @@
+=== M2 Live Dual-BPU Continuous Intelligence (MPPI + 2D ZCBF -> 5Mbps CAN-FD -> STM32H723) ===
+2026-12-16T22:46:54+08:00
+--- [0] Pre-check BPU / Thermal / can0 ---
+bpu0_ratio=63 temp_mC=47589
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+      19810560  621382      1       7       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         74944    4660      0       0       0       0 
+--- [1] Initial :8091 /health & free_space /chunk ---
+{"status": "ok", "uptime_s": 2.3, "depth_frames": 5, "det_msgs": 11, "plan_hz": 9.9, "solve_ms": 30.364, "age_ms": 80, "min_dist_m": 0.4948, "forward_min_dist_m": 0.9888, "tracked_count": 0, "cbf_reason": "PASS_THROUGH", "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}}
+{"ready": true, "timestamp_ms": 3241229, "wall_time_iso": "2026-12-16T22:47:01", "age_ms": 47, "det_msgs": 11, "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}, "chunk": {"created_ts_ms": 3241182, "dt_ms": 100, "steps": [[-0.1028, 0.1434], [-0.1371, 0.0374], [-0.1981, -0.4174], [-0.1612, -0.1811], [-0.2233, -0.7487], [-0.1603, -1.0996], [0.2669, -0.4544], [0.0833, -0.2713], [0.2446, 0.4319], [0.3884, 0.6712]], "nominal_v0_m_s": -0.1028, "nominal_w0_rad_s": 0.1434, "cbf_safe_v0_m_s": -0.1028, "cbf_safe_w0_rad_s": 0.1434, "cbf_intervened": false, "cbf_reason": "PASS_THROUGH", "min_h": 0.13153, "goal_mode": "free_space", "target_point_2d": [1.6, -0.019], "active_target_id": null, "min_dist_m": 0.496, "forward_min_dist_m": 0.9155, "solve_ms": 32.442}, "tracked_objects": [], "polar_summary": {"valid_pixel_ratio": 1.0, "sector_count": 36, "ranges_m": [0.8607, 0.8784, 0.8634, 0.8997, 0.9635, 0.5029, 0.496, 1.1532, 1.1353, 1.1453, 1.0248, 1.0826, 1.046, 0.9782, 0.9155, 1.0391, 1.0532, 1.0458, 1.0611, 1.0691, 1.1221, 1.132, 1.1235, 1.1799, 1.0642, 0.9871, 1.0253, 0.9828, 0.958, 1.0041, 1.0572, 1.0815, 1.0441, 1.0033, 0.9479, 0.9196]}}
+--- [2] Running 10s Live 100Hz Closed-Loop (free_space -> POST /goal track_semantic person) ---
+--- [3] Switching Goal via POST /goal -> track_semantic (person @ 0.90m) ---
+{"ok": true, "goal": {"mode": "track_semantic", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}}
+--- [4] Mid-run :8091/chunk (track_semantic active) ---
+{"ready": true, "timestamp_ms": 3247365, "wall_time_iso": "2026-12-16T22:47:07", "age_ms": 86, "det_msgs": 70, "goal": {"mode": "track_semantic", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}, "chunk": {"created_ts_ms": 3247279, "dt_ms": 100, "steps": [[-0.25, 0.3907], [-0.1648, -0.2169], [-0.1279, -0.5468], [-0.1935, -0.6454], [-0.0826, -0.9904], [-0.0635, -0.3311], [-0.0068, -0.1565], [0.1812, -0.2481], [0.0618, -0.0239], [0.1583, -0.4812]], "nominal_v0_m_s": -0.25, "nominal_w0_rad_s": 0.3907, "cbf_safe_v0_m_s": -0.25, "cbf_safe_w0_rad_s": 0.3907, "cbf_intervened": false, "cbf_reason": "PASS_THROUGH", "min_h": 0.13041, "goal_mode": "track_semantic", "target_point_2d": [1.6, -0.019], "active_target_id": null, "min_dist_m": 0.4948, "forward_min_dist_m": 0.8982, "solve_ms": 31.917}, "tracked_objects": [], "polar_summary": {"valid_pixel_ratio": 1.0, "sector_count": 36, "ranges_m": [1.0257, 1.0564, 1.0192, 0.9936, 1.0052, 0.5016, 0.4948, 1.1684, 1.1852, 1.1531, 1.0865, 1.0985, 1.069, 0.9545, 0.8982, 1.0119, 0.9357, 0.9737, 0.9841, 0.9338, 1.0255, 1.0033, 1.056, 1.1436, 1.0516, 0.9828, 1.046, 1.0411, 0.9753, 1.0006, 1.0523, 1.0687, 1.0268, 1.002, 0.9391, 0.9102]}}
+--- [5] 100Hz Chunk Executor Trace & JSON Summary ---
+[chunk-exec] sent=51 rx=52 goal=free_space cbf=PASS_THROUGH cmd=(-200mm/s,-54mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=101 rx=102 goal=free_space cbf=PASS_THROUGH cmd=(-189mm/s,166mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=152 rx=153 goal=free_space cbf=PASS_THROUGH cmd=(-174mm/s,-294mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=203 rx=204 goal=free_space cbf=PASS_THROUGH cmd=(-145mm/s,355mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=253 rx=254 goal=free_space cbf=PASS_THROUGH cmd=(-129mm/s,539mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=304 rx=306 goal=free_space cbf=PASS_THROUGH cmd=(-144mm/s,-47mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=354 rx=356 goal=free_space cbf=PASS_THROUGH cmd=(-176mm/s,193mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=405 rx=407 goal=track_semantic cbf=PASS_THROUGH cmd=(-240mm/s,-49mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=455 rx=457 goal=track_semantic cbf=PASS_THROUGH cmd=(-151mm/s,-25mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=506 rx=508 goal=track_semantic cbf=PASS_THROUGH cmd=(-225mm/s,-540mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=556 rx=558 goal=track_semantic cbf=PASS_THROUGH cmd=(-193mm/s,-16mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=607 rx=610 goal=track_semantic cbf=PASS_THROUGH cmd=(-209mm/s,-538mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=658 rx=661 goal=track_semantic cbf=PASS_THROUGH cmd=(-204mm/s,-37mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=708 rx=711 goal=track_semantic cbf=PASS_THROUGH cmd=(-166mm/s,-196mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=759 rx=762 goal=track_semantic cbf=PASS_THROUGH cmd=(-204mm/s,-79mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=810 rx=813 goal=track_semantic cbf=PASS_THROUGH cmd=(-241mm/s,407mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=861 rx=864 goal=track_semantic cbf=PASS_THROUGH cmd=(-201mm/s,439mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=911 rx=914 goal=track_semantic cbf=PASS_THROUGH cmd=(-158mm/s,230mrad/s) m7_fsm=2 reasons=()
+[chunk-exec] sent=962 rx=966 goal=track_semantic cbf=PASS_THROUGH cmd=(-162mm/s,790mrad/s) m7_fsm=2 reasons=()
+{
+  "transport": "socketcan",
+  "iface": "can0",
+  "frames_sent": 1000,
+  "tlm_rx_count": 1004,
+  "crc_errors": 0,
+  "active_ticks": 996,
+  "perception_stale_ticks": 4,
+  "mcore_fault_ticks": 0,
+  "last_fsm_state": 2,
+  "last_fault_bits": 0,
+  "last_cmd_vx_mm_s": -201,
+  "last_cmd_wz_mrad_s": 598,
+  "last_echo_cmd_seq": 999,
+  "chunk_poll_ok": 200,
+  "chunk_poll_err": 0,
+  "chunk_rejected": 0,
+  "tick_jitter_p50_us": 17.94,
+  "tick_jitter_p99_us": 807.55,
+  "tick_jitter_max_us": 942.76
+}
+--- [6] Post-run Thermal / BPU / can0 ---
+bpu0_ratio=61 temp_mC=48322
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+      19943680  626039      1       7       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         91008    5661      0       0       0       0 
+=== DONE Live Continuous Brain Closed-Loop ===
