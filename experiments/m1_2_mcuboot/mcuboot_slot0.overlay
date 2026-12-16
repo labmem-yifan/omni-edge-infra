@@ -1,0 +1,16 @@
+/*
+ * NUCLEO-H723ZG M1.2 MCUboot 叠加设备树（Additive Overlay）
+ *
+ * 作用与隔离边界：
+ *   - 清洁叠加在冻结的 firmware-zephyr/boards/nucleo_h723zg.overlay 之上，无需修改生产主目录；
+ *   - 第 1 拍单板直启阶段，nucleo_h723zg.overlay 刻意未设置 zephyr,code-partition，使裸镜像
+ *     直接链接到 0x08000000；
+ *   - 第 2 拍启用 west build --sysbuild 时，通过 -DEXTRA_DTC_OVERLAY_FILE 叠加本文件，将主应用
+ *     向量表与代码段重定位到 &slot0_partition (0x08020000, 384KB)，供 MCUboot 验签跳转。
+ */
+
+/ {
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+	};
+};
