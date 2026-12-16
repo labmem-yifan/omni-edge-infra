@@ -182,6 +182,8 @@ class M1M2FullLoopTests(unittest.TestCase):
             self.assertEqual(stats.last_fsm_state, int(FsmState.ACTIVE))
             self.assertEqual(stats.last_vx_act_mm_s, 320)
             self.assertEqual(stats.last_fault_bits, 0)
+            self.assertGreater(stats.tick_jitter_p99_us, 0.0)
+            self.assertGreaterEqual(stats.tick_jitter_max_us, stats.tick_jitter_p99_us)
         finally:
             sim.close()
             srv.stop()

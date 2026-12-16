@@ -1,0 +1,84 @@
+=== M2 Kernel cgroup v2 Isolation + Real OOM Killer Stress Live Proof ===
+2026-12-16T22:24:18+08:00
+{"status": "ok", "uptime_s": 161.2, "depth_frames": 1528, "jpeg_frames": 0, "depth_hz": 9.98, "min_dist_m": 0.218, "closest_sector": "top_left", "closing_speed_m_s": 0.019, "depth_age_ms": 59, "jpeg_age_ms": -1, "jpeg_bytes": 0}
+--- [Step 2] Core 0-1 CPUWeight=25 20MB fdatasync blackbox I/O burst ---
+--- [Step 3] Core 2-5 MemoryMax=256M OOM Killer trigger ---
+OOM scope exit_code=137
+Running scope as unit: omni-oom-test.scope
+alloc_mb=16
+alloc_mb=32
+alloc_mb=48
+alloc_mb=64
+alloc_mb=80
+alloc_mb=96
+alloc_mb=112
+alloc_mb=128
+alloc_mb=144
+alloc_mb=160
+alloc_mb=176
+alloc_mb=192
+alloc_mb=208
+alloc_mb=224
+alloc_mb=240
+[ops-io] 20MB fsync finished in 1306.7 ms
+--- [Step 4] Real-time Core 6-7 SCHED_FIFO 100Hz Bridge Log & Summary ---
+[bridge] sent=101 rx=102 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=202 rx=203 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=303 rx=305 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=404 rx=406 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=504 rx=506 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=605 rx=608 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=706 rx=709 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=807 rx=810 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=908 rx=912 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+{
+  "transport": "socketcan",
+  "iface": "can0",
+  "frames_sent": 1000,
+  "tlm_rx_count": 1004,
+  "crc_errors": 0,
+  "active_ticks": 999,
+  "perception_stale_ticks": 1,
+  "mcore_fault_ticks": 0,
+  "last_fsm_state": 2,
+  "last_fault_bits": 0,
+  "last_vx_act_mm_s": 0,
+  "last_echo_cmd_seq": 999,
+  "vision_poll_ok": 200,
+  "vision_poll_err": 0,
+  "vision_rejected": 0,
+  "tick_jitter_p50_us": 12.93,
+  "tick_jitter_p99_us": 774.03,
+  "tick_jitter_max_us": 937.75
+}
+--- [Step 5] Kernel dmesg OOM Killer Proof (omni-oom-test) ---
+[三 12月 16 22:23:30 2026] python3 invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0
+[三 12月 16 22:23:30 2026]  oom_kill_process+0x2b8/0x2bc
+[三 12月 16 22:23:30 2026] Memory cgroup stats for /system.slice/omni-oom-test.scope:
+[三 12月 16 22:23:30 2026] [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+[三 12月 16 22:23:30 2026] oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=omni-oom-test.scope,mems_allowed=0,oom_memcg=/system.slice/omni-oom-test.scope,task_memcg=/system.slice/omni-oom-test.scope,task=python3,pid=14093,uid=0
+[三 12月 16 22:23:30 2026] Memory cgroup out of memory: Killed process 14093 (python3) total-vm:281748kB, anon-rss:261476kB, file-rss:5028kB, shmem-rss:0kB, UID:0 pgtables:588kB oom_score_adj:0
+[三 12月 16 22:24:25 2026] python3 invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0
+[三 12月 16 22:24:25 2026]  oom_kill_process+0x2b8/0x2bc
+[三 12月 16 22:24:25 2026] Memory cgroup stats for /system.slice/omni-oom-test.scope:
+[三 12月 16 22:24:25 2026] [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+[三 12月 16 22:24:25 2026] oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=omni-oom-test.scope,mems_allowed=0,oom_memcg=/system.slice/omni-oom-test.scope,task_memcg=/system.slice/omni-oom-test.scope,task=python3,pid=14774,uid=0
+[三 12月 16 22:24:25 2026] Memory cgroup out of memory: Killed process 14774 (python3) total-vm:281748kB, anon-rss:261480kB, file-rss:5200kB, shmem-rss:0kB, UID:0 pgtables:588kB oom_score_adj:0
+--- [Step 6] Post-stress can0 stats ---
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+      11171072  351398      1       7       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         74944    4660      0       0       0       0 
+=== DONE cgroup v2 Isolation + Real OOM Proof ===

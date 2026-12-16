@@ -1,0 +1,116 @@
+=== M2 RDK X5 Real-Silicon BPU Concurrency & OccNet Probe ===
+2026-12-16T22:32:42+08:00
+--- [1] DStereoV2.4_int8 @ 10fps ---
+[component_container-1] [camera_fx, camera_fy, camera_cx, camera_cy, baseline, doffs]: [0, 0, 0, 0, 0(m)0]
+[stereonet_v24_int8_1] bpu=0% temp_mC=43095 mem=1339/7080MB
+[stereonet_v24_int8_2] bpu=0% temp_mC=43144 mem=1362/7080MB
+[37;1m2026-12-16 22:33:00.191 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+average rate: 9.811
+	min: 0.093s max: 0.116s std dev: 0.00697s window: 12
+average rate: 9.932
+	min: 0.090s max: 0.116s std dev: 0.00761s window: 23
+--- [2] Dual-BPU Concurrency: DStereoV2.4_int8 + YOLOv12n ---
+[dual_bpu_v24_int8_plus_yolov12n_1] bpu=58% temp_mC=47394 mem=1501/7080MB
+[dual_bpu_v24_int8_plus_yolov12n_2] bpu=59% temp_mC=47443 mem=1504/7080MB
+Depth & YOLO Hz:
+[37;1m2026-12-16 22:33:22.785 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+[37;1m2026-12-16 22:33:28.254 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+[37;1m2026-12-16 22:33:33.948 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+header:
+  stamp:
+    sec: 2434
+    nanosec: 943185369
+  frame_id: '262'
+fps: 10
+perfs:
+- type: yolov12n_detect_bayese_640x640_nv12_recvedimg
+  stamp_start:
+    sec: 2434
+    nanosec: 943185369
+  stamp_end:
+    sec: 1797431615
+    nanosec: 487031009
+  time_ms_duration: 2132850816.0
+- type: yolov12n_detect_bayese_640x640_nv12_preprocess
+  stamp_start:
+    sec: 1797431615
+    nanosec: 487031009
+  stamp_end:
+    sec: 1797431615
+    nanosec: 489737135
+  time_ms_duration: 2.0
+- type: yolov12n_detect_bayese_640x640_nv12_predict_infer
+  stamp_start:
+    sec: 1797431615
+    nanosec: 489855052
+  stamp_end:
+    sec: 1797431615
+    nanosec: 513346395
+  time_ms_duration: 22.0
+- type: yolov12n_detect_bayese_640x640_nv12_predict_parse
+  stamp_start:
+    sec: 0
+--- [3] Dual-BPU Concurrency Probe: DStereoV2.4_int8 + DOSOD ---
+[dual_bpu_v24_int8_plus_dosod_1] bpu=100% temp_mC=49788 mem=1504/7080MB
+[dual_bpu_v24_int8_plus_dosod_2] bpu=100% temp_mC=50520 mem=1505/7080MB
+DOSOD Hz:
+[37;1m2026-12-16 22:33:49.855 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+[37;1m2026-12-16 22:33:55.680 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+--- [4] Real-Silicon dstereo_occnet (32x64x96 3D Occupancy) Probe ---
+[dstereo_occnet_live_1] bpu=0% temp_mC=42362 mem=1351/7080MB
+[dstereo_occnet_live_2] bpu=0% temp_mC=43339 mem=1361/7080MB
+Active OccNet topics:
+/StereoNetNode/origin_left_image
+/StereoNetNode/origin_right_image
+/StereoNetNode/rectify_left_image
+/StereoNetNode/rectify_left_image/camera_info
+/StereoNetNode/rectify_right_image
+/StereoNetNode/rectify_right_image/camera_info
+/StereoNetNode/stereonet_depth
+/StereoNetNode/stereonet_depth/camera_info
+/StereoNetNode/stereonet_pointcloud2
+/StereoNetNode/stereonet_visual
+/dstereo_occnet_node/voxel
+/image_combine_raw
+/image_combine_raw/camera_info
+/image_combine_raw/left/camera_info
+/image_combine_raw/right/camera_info
+/image_jpeg
+/image_left_raw
+/image_left_raw/camera_info
+/image_right_raw
+/image_right_raw/camera_info
+/parameter_events
+/rosout
+/tf_static
+[37;1m2026-12-16 22:34:18.796 [31;1m[[37;1mRTPS_TRANSPORT_SHM[31;1m Error] [37mFailed init_port fastrtps_port7413: open_and_lock_file failed[34;1m -> Function [36mopen_port_internal[m
+WARNING: topic [/occ] does not appear to be published yet
+[mipi_cam-1] [WARN] [1797431650.709604800] [mipi_cap]: pdata.awb_golden_data[2].bg_ratio: 548
+[mipi_cam-1] [WARN] [1797431650.709689550] [mipi_cap]: pdata.awb_data[0].rg_ratio: 1410
+[mipi_cam-1] [WARN] [1797431650.709772925] [mipi_cap]: pdata.awb_data[0].bg_ratio: 327
+[mipi_cam-1] [WARN] [1797431650.709856758] [mipi_cap]: pdata.awb_data[1].rg_ratio: 1102
+[mipi_cam-1] [WARN] [1797431650.709940883] [mipi_cap]: pdata.awb_data[1].bg_ratio: 388
+[mipi_cam-1] [WARN] [1797431650.710025342] [mipi_cap]: pdata.awb_data[2].rg_ratio: 886
+[mipi_cam-1] [WARN] [1797431650.710108550] [mipi_cap]: pdata.awb_data[2].bg_ratio: 527
+[mipi_cam-1] [WARN] [1797431650.710192134] [mipi_cap]: pdata.awb_data[0].r: 1
+[mipi_cam-1] [WARN] [1797431650.710275384] [mipi_cap]: pdata.awb_data[0].gr: 1
+[mipi_cam-1] [WARN] [1797431650.710359842] [mipi_cap]: pdata.awb_data[0].gb: 1
+[mipi_cam-1] [WARN] [1797431650.710444342] [mipi_cap]: pdata.awb_data[0].b: 1
+[mipi_cam-1] [WARN] [1797431650.710527425] [mipi_cap]: pdata.awb_data[0].r: 0
+[mipi_cam-1] [WARN] [1797431650.710609467] [mipi_cap]: pdata.awb_data[0].gr: 0
+[mipi_cam-1] [WARN] [1797431650.710691926] [mipi_cap]: pdata.awb_data[0].gb: 0
+[mipi_cam-1] [WARN] [1797431650.710774176] [mipi_cap]: pdata.awb_data[0].b: 0
+[mipi_cam-1] [WARN] [1797431650.710856176] [mipi_cap]: => ================== all awb otp data ==================
+[mipi_cam-1] [WARN] [1797431650.729472188] [mipi_cap]: X5 start gdc rotation and cal.
+[mipi_cam-1] 
+[mipi_cam-1] [WARN] [1797431651.381425209] [mipi_cam]: [init]->cap sc132gs-1280p init success.
+[mipi_cam-1] 
+--- [5] Restoring DStereoV2.4_int8 + YOLOv12n Dual-BPU + :8090 bridge ---
+[restored_dual_bpu_v24_int8_yolov12n] bpu=67% temp_mC=46417 mem=1536/7080MB
+{"status": "ok", "uptime_s": 2.6, "depth_frames": 5, "jpeg_frames": 0, "depth_hz": 9.76, "min_dist_m": 0.215, "closest_sector": "top_left", "closing_speed_m_s": -0.035, "depth_age_ms": 43, "jpeg_age_ms": -1, "jpeg_bytes": 0}
+=== DONE BPU Concurrency & OccNet Probe ===
+
+--- [6] Follow-up Dual-BPU Steady Telemetry (DStereoV2.4_int8 + YOLOv12n concurrent) ---
+hrut_somstatus: DDR=47.5C BPU=46.5C CPU=46.9C | bpu0: cur=1000MHz ratio=60% | ddr: 4266MHz
+/omni_yolo_det (YOLOv12n 640x640 nv12): average rate=9.863 Hz (min=0.099s max=0.109s std=0.00315s, preprocess=2.0ms infer=22.0ms)
+/StereoNetNode/stereonet_depth (DStereoV2.4_int8): average rate=9.980 Hz (min=0.096s max=0.106s std=0.00268s)

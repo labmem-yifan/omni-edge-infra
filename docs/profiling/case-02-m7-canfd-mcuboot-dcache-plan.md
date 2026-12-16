@@ -2,7 +2,7 @@
 
 > **归属里程碑**：`M1.2`（见 [docs/roadmap.md](../roadmap.md)）  
 > **前置基线**：`NUCLEO-H723ZG` 已于 `2026-12-12` 完成单板首启（见 [zephyr-bringup-sop.md](../modules/zephyr-bringup-sop.md)）：`COM3 @ 115200` 正常、`PLL2_Q = 80MHz`、`PD0/PD1` 引脚定义、`FLASH: 44368 B`、`RAM: 14592 B`、`ctrl_tid` 栈水位 `504 / 2048 B`、`100Hz` 节拍零漂移。  
-> **状态说明**：本手册为真机接线与实验预制全案；所有真机实测列留 `[待实测填入]` 占位，**严禁预填未实测波形或延迟数字**。
+> **状态说明**：`Phase A`（物理 `1M/5Mbps CAN-FD` 互联、200ms 看门狗 `SAFE_STOP`、`CLEAR_FAULT` 恢复、Policy X/Y 全链路闭环）已于 `2026-12-16` 在真机实测完成；`Phase B`（`MCUboot` 双区签名回滚烧录）与 `Phase C`（`D-Cache`/24MHz 逻辑分析仪波形）仍标 `[待 ST-Link 实板烧录实测填入]`，**严禁预填未实测波形或延迟数字**。
 
 ---
 
@@ -93,6 +93,24 @@ python3 -B harness/bench_ipc.py --transport socketcan --iface can0 --frames 500 
 | **100Hz 心跳与绿灯 `LD1`** | 彻底卡死停闪 | `00.990s`~`09.990s` 连续 `ticks=100..1000` 零漂移，`LD1` 恢复 1Hz 闪烁 |
 | **硬件 TX 邮箱满行为验证** | 死锁无法统计 | 精确观测 `tx_seq=100` 时 `tx_drop=97`（3 个 FDCAN 邮箱占满后其余 97 帧零阻塞返回） |
 | **`ctrl_tid` / `bus_tid` 栈水位** | `ctrl: 384/2048 (18%)`, `bus: 472/2048 (23%)` | `ctrl: 512/2048 (25%)`, `bus: 472/2048 (23%)` |
+
+### 2.3 Phase A 真机物理 `1M / 5Mbps CAN-FD` 实测结果（2026-12-16 实板验证）
+
+> **真实硬件链路**：`RDK X5 (can0 TCAN4550 @ spi5.0, clock 20MHz)` ↔ 物理 `CANH/L/GND` 线束 ↔ `TJA1051T/3` 收发器（`120Ω=ON, VIO=3.3V`）↔ `NUCLEO-H723ZG (PD0/PD1)`；`NUCLEO` 经 `/dev/ttyACM0` 直连 `RDK X5` USB。
+
+1. **`TCAN4550` 硬件时钟与采样点适配**：
+   - `ip -details link show can0` 查出板载 `TCAN4550` 参考时钟为 **`clock 20000000` (20 MHz)**；因此 `1M / 5Mbps` 参数为 `bitrate 1000000 sample-point 0.850`（20 TQ）、`dbitrate 5000000 dsample-point 0.750`（4 TQ, `fd on`, `txqueuelen 1024`）。
+   - 物理总线稳态捕获 `0x201` BRS 5Mbps 遥测严格 **`10.0 ms`** 周期，`berr-counter tx 0 rx 0`、`bus-off 0`，`STM32` 串口 **`tx_err=0`、`tx_drop=15607` 冻结零增长**。
+2. **`bench_ipc.py` 基准实测（`--transport socketcan --iface can0 --frames 300 --rate-hz 100`）**：
+   - `rtt_p50_ms = 6.768 ms`（`chrt -f 70` 下 **`6.366 ms`**）、`rtt_p99_ms = 10.737 ms`、**`watchdog_trip_ms = 204.43 ms`**、**`fault_cleared = True`**；
+   - `STM32 /dev/ttyACM0` 精确记录：`fsm=2 (ACTIVE)` → `Watchdog timeout (>200ms): entering SAFE_STOP` → `Fault cleared via SYS_MGMT` (`fsm=4, veto=0x0001`)；
+   - **拍频误差定位（诚实差距）**：尽管物理线 `berr-counter=0`，未先排空 RX 队列的 `bench_ipc.py` 在单拍 RTT 偶发跨过 `10ms` 边界时误计入 `34~45/300` 丢包；而每拍主动 `drain_rx()` 排空接收队列的 [canfd_vision_bridge.py](../../experiments/m1_m2_full_loop/canfd_vision_bridge.py) 在 500~1000 帧实跑中达到 **`frames_sent=1000, tlm_rx_count=1004, crc_errors=0, last_echo_cmd_seq=999`**（零丢帧）。
+3. **三域全链路 Policy X / Policy Y 同步审计（见 [2026-12-16-policy-xy-live.txt](../../experiments/m1_m2_full_loop/logs/2026-12-16-policy-xy-live.txt)）**：
+   - **Stage 1 稳态闭环**：`frames_sent=275, tlm_rx_count=277, crc_errors=0, active_ticks=192`，视觉检测到近距障碍时 `LocalSafetyShield` 裁剪 `vx=0 (OBSTACLE_STOP_FORWARD)`，M7 保持 `fsm=2, veto=0x0000`；
+   - **Stage 2 Policy X（`kill -9 rdkx5_stereo_bridge.py`）**：`>500ms` 后桥接保持存活，切换为 `PERCEPTION_STALE` (`vx=0, req_state=1`)，M7 切回 `fsm=1`、`veto=0x0000`，**不触发红灯 `SAFE_STOP`**；
+   - **Stage 3 Policy Y（`SIGSTOP` 冻结桥接 `>200ms`）**：M7 串口 `[00:28:24.030]` 实时打出 `Watchdog timeout (>200ms): entering SAFE_STOP` (`fsm=4, veto=0x0001`)；旁路 [ops_blackbox_sidecar.py](../../experiments/m1_m2_full_loop/ops_blackbox_sidecar.py) 捕获并原子落盘 `inc_1703789_0001`（`SAFE_STOP|HEARTBEAT_TIMEOUT`, **`570 pre + 109 post = 679 frames`**, `dropped_dumps=0`, 零 `.tmp` 残留）。
+4. **设计权衡（Why `drain_rx()` + 独立 `Policy X/Y` 状态机）**：
+   - 若把所有控制环失败都等同为断心跳（Policy Y），一次相机卡顿或进程重启就会让整车拉死急停、需人工发送 `CLEAR_FAULT` 才能复飞；拆分 Policy X（上层 `LocalSafetyShield` 锁零保心跳）与 Policy Y（M 核 200ms 硬件看门狗兜底网关/总线级死锁）付出的代价是状态迁移测试面扩大 1 倍，但同时保住了高频感知抖动期不停机恢复能力与底盘最终确定性安全底线。
 
 ---
 

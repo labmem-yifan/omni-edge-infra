@@ -258,6 +258,9 @@ class BridgeStats:
     vision_poll_ok: int
     vision_poll_err: int
     vision_rejected: int
+    tick_jitter_p50_us: float = 0.0
+    tick_jitter_p99_us: float = 0.0
+    tick_jitter_max_us: float = 0.0
 
 
 class CanFdVisionBridge:
@@ -300,6 +303,8 @@ class CanFdVisionBridge:
         self.mcore_fault_ticks: int = 0
         self.last_tlm: TlmChassisFast | None = None
         self.last_mgmt_rsp: SysMgmtRsp | None = None
+        self._tick_deltas_us: list[float] = []
+        self._last_tick_perf: float | None = None
 
     def send_clear_fault(self, wait_clear_s: float = 0.15) -> bool:
         """发送 0x301 CLEAR_FAULT 显式清故障请求，并短暂等待 M 核退出 SAFE_STOP。"""
@@ -393,6 +398,13 @@ class CanFdVisionBridge:
 
     def stats(self) -> BridgeStats:
         tlm = self.last_tlm
+        p50_us = p99_us = max_us = 0.0
+        if self._tick_deltas_us:
+            jitters = sorted(abs(dt_us - 10_000.0) for dt_us in self._tick_deltas_us)
+            n = len(jitters)
+            p50_us = round(jitters[int(0.50 * (n - 1))], 2)
+            p99_us = round(jitters[min(n - 1, int(0.99 * (n - 1)))], 2)
+            max_us = round(jitters[-1], 2)
         return BridgeStats(
             transport=self._transport_name,
             iface=self._iface,
@@ -409,6 +421,9 @@ class CanFdVisionBridge:
             vision_poll_ok=self.poller.poll_ok_count if self.poller is not None else 0,
             vision_poll_err=self.poller.poll_err_count if self.poller is not None else 0,
             vision_rejected=self.poller.rejected_count if self.poller is not None else 0,
+            tick_jitter_p50_us=p50_us,
+            tick_jitter_p99_us=p99_us,
+            tick_jitter_max_us=max_us,
         )
 
     def run_loop(
@@ -441,6 +456,9 @@ class CanFdVisionBridge:
                 now_t = time.perf_counter()
                 if duration_s > 0.0 and (now_t - start_t) >= duration_s:
                     break
+                if self._last_tick_perf is not None:
+                    self._tick_deltas_us.append((now_t - self._last_tick_perf) * 1_000_000.0)
+                self._last_tick_perf = now_t
 
                 out = self.tick_once()
 

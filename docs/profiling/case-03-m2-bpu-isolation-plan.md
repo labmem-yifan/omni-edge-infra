@@ -2,7 +2,7 @@
 
 > **归属里程碑**：`M2`（见 [docs/roadmap.md](../roadmap.md)）  
 > **前置基线**：`M1.1` 已在 `RDK X5` 验证 `cpuset (Core 6-7) + SCHED_FIFO 80 + mlockall` 使 `cyclictest` 最大尾延迟从 `3098 μs → 48 μs`；`M1.2` 完成 `STM32H723` 真机 CAN-FD 物理互联与 200ms 看门狗。  
-> **状态说明**：本文件为 M2 上机压测标准化方案与度量记录模板，所有真机跑数位均标为 `[待 M2 实测填入]`。
+> **状态说明**：`2026-12-16` 已完成 **`systemd-run --scope` 真实 Linux 内核 `cgroup v2` 硬隔离 + OOM Killer (`SIGKILL/137`) + 物理 `5Mbps CAN-FD` 三域并发闭环实测**，以及 **双 BPU 模型并发（`DStereoV2.4_int8 + YOLOv12n / DOSOD`）与 `dstereo_occnet` 上机实测**（为控制板端 40GB 存储余量避免塞入 `docker.io` 大镜像，先用内核原生 `cgroup v2` scope 精确复现 Compose 同款 `AllowedCPUs / MemoryMax / MemorySwapMax=0 / CPUWeight` 语义；Docker Compose 容器跑批与实验 A 纯 `TROS.B` 零拷贝对照仍保留为后续待测项）。
 
 ---
 
@@ -152,3 +152,30 @@ pidstat -w -u -p $(pgrep -f rt_gateway) 1 20
 | :--- | :---: | :---: | :--- |
 | `mipi_image_framerate:=25.0` | **`93%~100%`** | `70.5~77.9°C / 70.3~77.6°C / 69.3~76.5°C` | BPU 基本打满，长时间裸板逼近 `80°C` 节流线 |
 | `mipi_image_framerate:=10.0` | **`57%`** | **`59.4°C / 58.8°C / 57.9°C`** | **降温 ~14°C（相比压力后峰值），释放 ~43% BPU 余量供后续端侧感知/VLA** |
+
+---
+
+## 七、2026-12-16 真机内核 `cgroup v2 OOM` 隔离 + 双 BPU 并发实测（Experiment B Live）
+
+### 7.1 `cgroup v2` 硬隔离下真实 `OOM Killer` + `20MB fsync` + 100Hz 物理 `CAN-FD`（全量三域并发）
+- **原始日志**：[2026-12-16-cgroup-oom-isolation-live.txt](../../experiments/m1_m2_full_loop/logs/2026-12-16-cgroup-oom-isolation-live.txt) 与 [2026-12-16-policy-xy-live.txt](../../experiments/m1_m2_full_loop/logs/2026-12-16-policy-xy-live.txt)。
+- **三域并发架构映射（等效 `docker-compose.rdkx5.yml` 同款内核 `cgroup v2` 参数）**：
+  - **Domain A + RT-Gateway (`Core 6-7`, `SCHED_FIFO 70`)**：`canfd_vision_bridge.py` @ `100Hz` 跑满 10s 物理 `5Mbps can0` ↔ `STM32H723`；
+  - **AI-Perception OOM 炸弹 (`Core 2-5`, `MemoryMax=256M`, `MemorySwapMax=0`)**：`systemd-run --scope --unit=omni-oom-test` 按 `16MB/step` 持续分配物理内存直到触发内核 OOM Killer；
+  - **Ops-Agent 突发落盘 (`Core 0-1`, `CPUWeight=25`, `MemoryMax=512M`)**：`20MB` 同步写入并 `os.fsync()` 刷卡。
+- **真机实测硬证据**：
+  1. **真实内核 OOM 精准击杀**：内存分配到 **`240 MB`** 后进程被内核 `SIGKILL` 击杀（`exit_code = 137`），`dmesg` 捕获完整证据：`Memory cgroup out of memory: Killed process 14774 (python3) total-vm:281748kB, anon-rss:261480kB`（限定在 `/system.slice/omni-oom-test.scope` 内）；
+  2. **低优 Core 0-1 盘 I/O 完成**：并发期间 `20MB fsync` 实测耗时 **`1306.7 ms`**；
+  3. **Core 6-7 100Hz 实时总线纹丝不动**：`frames_sent = 1000`, `tlm_rx_count = 1004`, **`crc_errors = 0`**, `active_ticks = 999`, `last_fsm_state = 2 (ACTIVE)`, `last_echo_cmd_seq = 999`, Python 主循环抖动 **`p50 = 12.93 μs | p99 = 774.03 μs | max = 937.75 μs`**，`can0` `berr-counter tx 0 rx 0`、`bus-off 0`。
+
+### 7.2 单 10 TOPS BPU 多模型并发 & `dstereo_occnet` 实板实测
+> 原始日志：[2026-12-16-bpu-concurrency-occnet-live.txt](../../experiments/m1_m2_full_loop/logs/2026-12-16-bpu-concurrency-occnet-live.txt)
+
+| 端侧 BPU 并发组合 (`10 FPS`) | BPU 占比 (`bpu0/ratio`) | 实测帧率 & 推理延迟 | 板载温控 (`DDR/BPU/CPU`) | 工程选型结论 |
+| :--- | :---: | :--- | :---: | :--- |
+| **`DStereoV2.5_int16` 单模型** | `64%` | 深度 `9.69 Hz` | `~49.1°C` | 单深度高精版，已占近 2/3 BPU |
+| **`DStereoV2.4_int8` + `YOLOv12n (640x640 nv12)`** | **`58% ~ 60%`**（峰值 `67%`） | 深度 **`9.980 Hz`** (`std 2.68ms`) + 检测 **`9.863 Hz`** (`std 3.15ms`, `preprocess=2.0ms`, **`infer=22.0ms`**) | **`47.5 / 46.5 / 46.9 °C`** | **主力双 BPU 方案：仍留 ~40% BPU 与 >30°C 热余量** |
+| **`DStereoV2.4_int8` + `DOSOD (44MB 开放词汇)`** | **`100%`** | BPU 打满饱和 | `49.8 ~ 50.5 °C` | `DOSOD` 模型过大吃光余量，不与稠密双目长期并发 |
+| **`dstereo_occnet` (`32x64x96`)** | 节点正常拉起 `/dstereo_occnet_node/voxel` 话题 | 首测默认 `1920x1080` 报错；传 `640x352` 旋转参数后话题已注册，仍需补测固定 `hz` | `~42.4 ~ 43.3°C` | 3D 体素占用作为后续重语义感知可选项，当前优先 `V2.4_int8 + YOLOv12n` |
+
+- **关键桥接 Trade-off（`hobot_codec` 硬件 JPU 零 CPU 转换）**：`hobot_stereonet` 发布的 `/StereoNetNode/rectify_left_image` 为标准 ROS `sensor_msgs/Image (nv12)`，而 `dnn_node_example` (`YOLOv12n`) 与 `hobot_dosod` 仅原生订阅 `/hbmem_img`（`hbm_img_msgs/HbmMsg1080P`），且 `hobot_codec` 禁止 `nv12 -> nv12` 直转；我们串联 `hobot_codec_encode (nv12 -> jpeg)` + `hobot_codec_decode (jpeg -> shared_mem nv12 /hbmem_img)` 复用片上硬件 JPU 零改动打通双 BPU 订阅链。代价是多一跳 JPEG 编解码（有轻微压缩失真与几毫秒 JPU 耗时）；若后续追求极致零压缩保真，则需改写 C++ `rclcpp::Node` 直接封装 `/StereoNetNode/rectify_left_image` 写入 ION 共享内存。

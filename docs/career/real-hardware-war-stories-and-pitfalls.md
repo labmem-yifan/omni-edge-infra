@@ -1,7 +1,7 @@
 # OmniEdge 真机踩坑全集与面试高杀伤力战例手册（War Stories & Pitfalls）
 
 > **用途**：专门用于 2027 跳槽面试（具身智能/机器人系统层、Linux/RTOS、AI 系统岗）与技术交流“实战复盘”。  
-> **真实性铁律**：本文所有 **16 个踩坑战例** 均严格来自 `2026-12` 在 **D-Robotics RDK X5 (8GB) + GS130W 双目 + Colab L4 + Gemini 4** 上亲手排障的真实日志、报错与量化数据，**绝无任何编造指标**。
+> **真实性铁律**：本文所有 **22 个踩坑战例** 均严格来自 `2026-12` 在 **D-Robotics RDK X5 (8GB) + GS130W 双目 + STM32H723 (`NUCLEO-H723ZG`) + Colab L4 + Gemini 4** 上亲手排障的真实日志、报错与量化数据，**绝无任何编造指标**。
 
 ---
 
@@ -157,3 +157,27 @@
 ### 战例 #18：Bash `set -eo pipefail` 遇到 `head -n 22` 的 `SIGPIPE` 静默崩溃 + 三域并发 `262μs` 隔离验证
 - **脚本冷坑**：压测脚本首版写了 `set -eo pipefail`，执行 `sudo hrut_somstatus | head -n 22` 时，`head` 读完 22 行立即关闭管道，内核向 `hrut_somstatus` 发 `SIGPIPE`（退出码 `141`），`pipefail` 直接判定命令失败并让整个自动化脚本中途退出。去掉 `pipefail` 改用 `set -e`（或先读全输出）后稳定跑通。
 - **并发隔离硬实证**：在 BPU `93%` 满载 + `Core 0-1` 同步执行 20MB `oflag=sync` 黑匣子写盘（实测耗时 **`15,137 ms`**）+ `Core 2-5` 四核 `stress-ng` 满载下，`Core 6` 上的 `cyclictest (prio=80, 15,000 次)` 最大唤醒尾延迟仍被锁在 **`262 μs`**（`Avg=23 μs, Min=7 μs`）；随后 `SIGKILL` 击杀全部视觉节点，`:8090` 安全网关存活且 `+700ms` 内自动从 `OBSTACLE_STOP_FORWARD` 切换为 `PERCEPTION_STALE` 全轴锁零。
+
+---
+
+## 第五篇：跨核物理 `1M / 5Mbps CAN-FD`、`cgroup v2 OOM` 与双 BPU 并发踩坑（`STM32H723 + RDK X5`）
+
+### 战例 #19：`TCAN4550` 20MHz 时钟域陷阱与 `bench_ipc` 拍频误差 vs `drain_rx()` 零丢帧
+- **现场现象**：拉起 `RDK X5` `can0` 时，按标准 40MHz CAN 控制器手册配 `sample-point 0.875` 无法得到干净分频；`ip -details link show can0` 查出板载 `TCAN4550` 真实时钟只有 **`clock 20000000`（20 MHz）**，`bitrate 1000000 sample-point 0.850`（20 TQ）+ `dbitrate 5000000 dsample-point 0.750`（4 TQ）才是精确匹配。
+- **更隐蔽的软件假丢帧坑**：接通 `STM32H723` 后物理总线 **`berr-counter tx 0 rx 0`、STM32 `tx_drop` 零增长**，但 `bench_ipc.py` 仍汇报 `drop_count = 34~45 / 300` (`rtt_p50 = 6.768 ms`, `rtt_p99 = 10.737 ms`)。根因是 `bench_ipc.py` 未排空 SocketCAN 旧缓冲帧且在 `rtt > 10ms` 跨拍时严格用单帧序号判丢；改用每拍 `drain_rx()` 排空接收队的 [canfd_vision_bridge.py](file:///d:/Projects/omni-edge-infra/experiments/m1_m2_full_loop/canfd_vision_bridge.py) 跑 1000 帧实测 **`frames_sent=1000, tlm_rx_count=1004, crc_errors=0, last_echo_cmd_seq=999`**（真零丢包）。
+
+### 战例 #20：`timeout 1.5 sudo cat /dev/ttyACM0` 引发 8 分钟 `EPERM` 死锁
+- **现场事故**：为抓取 `STM32H723` `/dev/ttyACM0` 日志在 SSH 里执行 `timeout 1.5 sudo cat /dev/ttyACM0`，结果整条会话永久挂死直到 8 分钟超强清理。
+- **根因与铁律**：`timeout` 以普通用户 `sunrise` 启动，`sudo` 提权成 `root (uid=0)` 进程后，1.5s 到期时普通用户 `timeout` 向 `root` 子进程发送 `SIGTERM` 被内核以 `EPERM` 拒绝！**永久修复铁律**：`sudo` 永远放在 `timeout` 外面——**`sudo timeout -k 1 1.5 cat /dev/ttyACM0`**。
+
+### 战例 #21：`systemd-run --scope` 真实 `cgroup v2 OOM Killer` 实证与 Policy X/Y 分级熔断
+- **三域同步压测（[2026-12-16-cgroup-oom-isolation-live.txt](file:///d:/Projects/omni-edge-infra/experiments/m1_m2_full_loop/logs/2026-12-16-cgroup-oom-isolation-live.txt)）**：
+  - `Core 2-5`（`MemoryMax=256M, MemorySwapMax=0`）分配到 `240MB` 被内核 OOM 精准强杀（`exit_code=137`, `dmesg: Memory cgroup out of memory: Killed process 14774 (python3) anon-rss:261480kB`）；
+  - `Core 0-1` 同步完成 `20MB fsync`（`1306.7 ms`）；
+  - `Core 6-7`（`SCHED_FIFO 70`）`100Hz 5Mbps CAN-FD` 桥接零故障存活 1000 帧，抖动 `p50=12.93μs / p99=774.03μs / max=937.75μs`；
+  - 紧接着在 [2026-12-16-policy-xy-live.txt](file:///d:/Projects/omni-edge-infra/experiments/m1_m2_full_loop/logs/2026-12-16-policy-xy-live.txt) 实测 **Policy X**（击杀 `:8090` 视觉，网关保持心跳、M7 退回 `fsm=1` 不误拉红灯）与 **Policy Y**（`SIGSTOP` 冻结网关，M7 200ms 看门狗硬切 `SAFE_STOP` `fsm=4 veto=0x0001`，`ops_blackbox_sidecar` 原子落盘 `570 pre + 109 post = 679` 帧）。
+
+### 战例 #22：`hobot_codec` 禁止 `nv12 -> nv12` 坑与单 BPU 并发算力实测（`v2.4_int8 + YOLOv12n` vs `DOSOD`）
+- **现场坑点**：打通双 BPU 并发时，`dnn_node_example` (`YOLOv12n`) 仅消费 `/hbmem_img`（`hbm_img_msgs/HbmMsg1080P`），而 `hobot_stereonet` 发布标准 `sensor_msgs/Image (nv12)`；直接用 `hobot_codec_decode` 转格式报错 `nv12 cannot be encoded to nv12`、`HobotVdec: Invalid in_format: nv12`。
+- **硬件 JPU 零 CPU 绕行方案**：串联 `hobot_codec_encode (nv12 -> jpeg)` + `hobot_codec_decode (jpeg -> shared_mem nv12 /hbmem_img)` 仅耗时几毫秒硬件 JPU 即打通，实测 **`DStereoV2.4_int8 (9.980 Hz)` + `YOLOv12n (9.863 Hz, infer=22.0ms)`** 并发仅占 **`bpu0=60%`**、温度 **`46.5~47.5°C`**（而 44MB 开放词汇 `DOSOD` 会直接把 `bpu0` 吃满至 `100%`）。
+- **为何抛弃离散动作原语（`approach/backup/halt`）**：离散原语只能由大模型充当慢速开关，无法平滑转向追踪或吸收动态障碍速度；在双 BPU 释放出连续 10Hz 深度+语义 3D 坐标后，端侧必须上行连续轨迹空间 `MPPI Action Chunk + 2D 动态 ZCBF QP`。

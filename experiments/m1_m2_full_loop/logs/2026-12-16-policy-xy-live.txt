@@ -1,0 +1,213 @@
+=== M1+M2 Live Policy X / Policy Y Hardware Audit ===
+2026-12-16T22:21:15+08:00
+[INIT] :8090 未响应，正在重新拉起 rdkx5_stereo_bridge.py...
+--- [0] Initial :8090 /health & can0 stats ---
+{"status": "ok", "uptime_s": 1.7, "depth_frames": 13, "jpeg_frames": 12, "depth_hz": 9.93, "min_dist_m": 0.221, "closest_sector": "top_left", "closing_speed_m_s": 0.003, "depth_age_ms": 18, "jpeg_age_ms": 100, "jpeg_bytes": 58592}
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+       9907152  310275      1       7       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         22288    1381      0       0       0       0 
+--- [1] Running Policy X -> Policy Y sequence ---
+--- [Stage 1 Steady] bridge tail ---
+[bridge] sent=51 rx=52 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=101 rx=102 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+--- [Stage 2 Policy X] Killing :8090 rdkx5_stereo_bridge.py ---
+[PASS] Policy X: bridge remained alive; tail log:
+[bridge] sent=51 rx=52 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=101 rx=102 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=151 rx=152 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=202 rx=203 cmd_req=1 vx=0 reasons=('PERCEPTION_STALE',) m7_fsm=1 fault=0x0
+[bridge] sent=252 rx=253 cmd_req=1 vx=0 reasons=('PERCEPTION_STALE',) m7_fsm=1 fault=0x0
+--- [Stage 3 Policy Y] Sending SIGSTOP to bridge ---
+--- [3] canfd_vision_bridge full log ---
+[bridge] sent=51 rx=52 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=101 rx=102 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=151 rx=152 cmd_req=2 vx=0 reasons=('OBSTACLE_STOP_FORWARD',) m7_fsm=2 fault=0x0
+[bridge] sent=202 rx=203 cmd_req=1 vx=0 reasons=('PERCEPTION_STALE',) m7_fsm=1 fault=0x0
+[bridge] sent=252 rx=253 cmd_req=1 vx=0 reasons=('PERCEPTION_STALE',) m7_fsm=1 fault=0x0
+{
+  "transport": "socketcan",
+  "iface": "can0",
+  "frames_sent": 275,
+  "tlm_rx_count": 277,
+  "crc_errors": 0,
+  "active_ticks": 192,
+  "perception_stale_ticks": 83,
+  "mcore_fault_ticks": 0,
+  "last_fsm_state": 1,
+  "last_fault_bits": 0,
+  "last_vx_act_mm_s": 0,
+  "last_echo_cmd_seq": 274,
+  "vision_poll_ok": 31,
+  "vision_poll_err": 25,
+  "vision_rejected": 0,
+  "tick_jitter_p50_us": 23.24,
+  "tick_jitter_p99_us": 799.51,
+  "tick_jitter_max_us": 1230.43
+}
+--- [4] ops_blackbox_sidecar summary ---
+{
+  "dump_dir": "/home/sunrise/omni-edge-infra/blackbox_dumps_policy_xy",
+  "frames_ingested": 679,
+  "cmd_frames": 274,
+  "tlm_frames": 405,
+  "crc_errors": 0,
+  "trigger_count": 1,
+  "last_incident_id": "inc_1703789_0001",
+  "recorder_stats": {
+    "ring_frames": 679,
+    "ring_bytes": 45183,
+    "evicted_by_age": 0,
+    "evicted_by_mem": 0,
+    "rejected_oversize": 0,
+    "dropped_dumps": 0,
+    "completed_dumps": 1,
+    "active_incident_id": null
+  },
+  "incidents": [
+    {
+      "incident_id": "inc_1703789_0001",
+      "trigger_reason": "SAFE_STOP|HEARTBEAT_TIMEOUT",
+      "trigger_ts_ms": 1703789,
+      "end_ts_ms": 1713789,
+      "pre_count": 570,
+      "post_count": 109,
+      "total_frames": 679,
+      "extra_triggers": [],
+      "meta": {
+        "fsm_state": 4,
+        "fault_bits": 1,
+        "echo_cmd_seq": 275,
+        "vx_act_mm_s": 0,
+        "wz_act_mrad_s": 0
+      }
+    }
+  ]
+}
+--- [5] STM32H723 /dev/ttyACM0 UART log ---
+[00:26:06.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=156700 fsm=4 veto=0x0001 tx_seq=25628 tx_drop=15607 tx_err=0[0m
+[00:26:07.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=156800 fsm=4 veto=0x0001 tx_seq=25728 tx_drop=15607 tx_err=0[0m
+[00:26:08.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=156900 fsm=4 veto=0x0001 tx_seq=25828 tx_drop=15607 tx_err=0[0m
+[00:26:09.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157000 fsm=4 veto=0x0001 tx_seq=25928 tx_drop=15607 tx_err=0[0m
+Thread analyze:
+ thread_analyzer     : STACK: unused 544 usage 480 / 1024 (46 %); CPU: 0 %
+      : Total CPU cycles used: 72462411
+ ctrl_tid            : STACK: unused 1536 usage 512 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 5511593776
+ bus_tid             : STACK: unused 1520 usage 528 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 19668048
+ logging             : STACK: unused 288 usage 480 / 768 (62 %); CPU: 1 %
+      : Total CPU cycles used: 14670629922
+ idle                : STACK: unused 256 usage 64 / 320 (20 %); CPU: 97 %
+      : Total CPU cycles used: 842712000541
+ ISR0                : STACK: unused 1776 usage 272 / 2048 (13 %)
+[00:26:10.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157100 fsm=4 veto=0x0001 tx_seq=26028 tx_drop=15607 tx_err=0[0m
+[00:26:11.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157200 fsm=4 veto=0x0001 tx_seq=26128 tx_drop=15607 tx_err=0[0m
+[00:26:12.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157300 fsm=4 veto=0x0001 tx_seq=26228 tx_drop=15607 tx_err=0[0m
+[00:26:13.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157400 fsm=4 veto=0x0001 tx_seq=26328 tx_drop=15607 tx_err=0[0m
+[00:26:14.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157500 fsm=4 veto=0x0001 tx_seq=26428 tx_drop=15607 tx_err=0[0m
+[00:26:15.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157600 fsm=4 veto=0x0001 tx_seq=26528 tx_drop=15607 tx_err=0[0m
+[00:26:16.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157700 fsm=4 veto=0x0001 tx_seq=26628 tx_drop=15607 tx_err=0[0m
+[00:26:17.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157800 fsm=4 veto=0x0001 tx_seq=26728 tx_drop=15607 tx_err=0[0m
+[00:26:18.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=157900 fsm=4 veto=0x0001 tx_seq=26828 tx_drop=15607 tx_err=0[0m
+[00:26:19.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158000 fsm=4 veto=0x0001 tx_seq=26928 tx_drop=15607 tx_err=0[0m
+Thread analyze:
+ thread_analyzer     : STACK: unused 544 usage 480 / 1024 (46 %); CPU: 0 %
+      : Total CPU cycles used: 72919573
+ ctrl_tid            : STACK: unused 1536 usage 512 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 5546867957
+ bus_tid             : STACK: unused 1520 usage 528 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 19668048
+ logging             : STACK: unused 288 usage 480 / 768 (62 %); CPU: 1 %
+      : Total CPU cycles used: 14764439628
+ idle                : STACK: unused 256 usage 64 / 320 (20 %); CPU: 97 %
+      : Total CPU cycles used: 848079168980
+ ISR0                : STACK: unused 1776 usage 272 / 2048 (13 %)
+[00:26:20.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158100 fsm=4 veto=0x0001 tx_seq=27028 tx_drop=15607 tx_err=0[0m
+[00:26:21.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158200 fsm=4 veto=0x0001 tx_seq=27128 tx_drop=15607 tx_err=0[0m
+[00:26:22.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158300 fsm=4 veto=0x0001 tx_seq=27228 tx_drop=15607 tx_err=0[0m
+[00:26:23.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158400 fsm=4 veto=0x0001 tx_seq=27328 tx_drop=15607 tx_err=0[0m
+[00:26:24.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158500 fsm=4 veto=0x0001 tx_seq=27428 tx_drop=15607 tx_err=0[0m
+[00:26:25.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158600 fsm=4 veto=0x0001 tx_seq=27528 tx_drop=15607 tx_err=0[0m
+[00:26:26.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158700 fsm=4 veto=0x0001 tx_seq=27628 tx_drop=15607 tx_err=0[0m
+[00:26:27.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158800 fsm=4 veto=0x0001 tx_seq=27728 tx_drop=15607 tx_err=0[0m
+[00:26:28.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=158900 fsm=4 veto=0x0001 tx_seq=27828 tx_drop=15607 tx_err=0[0m
+[00:26:29.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159000 fsm=4 veto=0x0001 tx_seq=27928 tx_drop=15607 tx_err=0[0m
+Thread analyze:
+ thread_analyzer     : STACK: unused 544 usage 480 / 1024 (46 %); CPU: 0 %
+      : Total CPU cycles used: 73376977
+ ctrl_tid            : STACK: unused 1536 usage 512 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 5582142138
+ bus_tid             : STACK: unused 1520 usage 528 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 19668048
+ logging             : STACK: unused 288 usage 480 / 768 (62 %); CPU: 1 %
+      : Total CPU cycles used: 14858249328
+ idle                : STACK: unused 256 usage 64 / 320 (20 %); CPU: 97 %
+      : Total CPU cycles used: 853446337183
+ ISR0                : STACK: unused 1776 usage 272 / 2048 (13 %)
+[00:26:30.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159100 fsm=4 veto=0x0001 tx_seq=28028 tx_drop=15607 tx_err=0[0m
+[00:26:31.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159200 fsm=4 veto=0x0001 tx_seq=28128 tx_drop=15607 tx_err=0[0m
+[00:26:32.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159300 fsm=4 veto=0x0001 tx_seq=28228 tx_drop=15607 tx_err=0[0m
+[00:26:33.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159400 fsm=4 veto=0x0001 tx_seq=28328 tx_drop=15607 tx_err=0[0m
+[00:26:34.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=159500
+[00:28:20.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170100 fsm=4 veto=0x0001 tx_seq=39028 tx_drop=15607 tx_err=0[0m
+[00:28:21.062,000] [0m<inf> omni_mcore: Fault cleared via SYS_MGMT[0m
+[00:28:21.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170200 fsm=2 veto=0x0000 tx_seq=39128 tx_drop=15607 tx_err=0[0m
+[00:28:22.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170300 fsm=2 veto=0x0000 tx_seq=39228 tx_drop=15607 tx_err=0[0m
+[00:28:23.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170400 fsm=1 veto=0x0000 tx_seq=39328 tx_drop=15607 tx_err=0[0m
+[00:28:24.030,000] [1;31m<err> omni_mcore: Watchdog timeout (>200ms): entering SAFE_STOP[0m
+[00:28:24.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170500 fsm=4 veto=0x0001 tx_seq=39428 tx_drop=15607 tx_err=0[0m
+[00:28:25.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170600 fsm=4 veto=0x0001 tx_seq=39528 tx_drop=15607 tx_err=0[0m
+[00:28:26.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170700 fsm=4 veto=0x0001 tx_seq=39628 tx_drop=15607 tx_err=0[0m
+[00:28:27.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170800 fsm=4 veto=0x0001 tx_seq=39728 tx_drop=15607 tx_err=0[0m
+[00:28:28.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=170900 fsm=4 veto=0x0001 tx_seq=39828 tx_drop=15607 tx_err=0[0m
+[00:28:29.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=171000 fsm=4 veto=0x0001 tx_seq=39928 tx_drop=15607 tx_err=0[0m
+Thread analyze:
+ thread_analyzer     : STACK: unused 544 usage 480 / 1024 (46 %); CPU: 0 %
+      : Total CPU cycles used: 78866092
+ ctrl_tid            : STACK: unused 1536 usage 512 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 6005531893
+ bus_tid             : STACK: unused 1520 usage 528 / 2048 (25 %); CPU: 0 %
+      : Total CPU cycles used: 23614196
+ logging             : STACK: unused 288 usage 480 / 768 (62 %); CPU: 1 %
+      : Total CPU cycles used: 15985799229
+ idle                : STACK: unused 256 usage 64 / 320 (20 %); CPU: 97 %
+      : Total CPU cycles used: 917845465832
+ ISR0                : STACK: unused 1776 usage 272 / 2048 (13 %)
+[00:28:30.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=171100 fsm=4 veto=0x0001 tx_seq=40028 tx_drop=15607 tx_err=0[0m
+[00:28:31.990,000] [0m<inf> omni_mcore: ctrl 100Hz alive: ticks=171200 fsm=4 veto=0x0001 tx_seq=40128 tx_drop=15607 tx_err=0[0m
+--- [6] Post-test can0 stats & dump files ---
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+       9989440  312981      1       7       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         26752    1657      0       0       0       0 
+总计 164K
+-rw-rw-r-- 1 sunrise sunrise 78K 12月 16 22:18 inc_1558173_0001.omni_bb.jsonl
+-rw-rw-r-- 1 sunrise sunrise 359 12月 16 22:21 inc_1703789_0001.meta.json
+-rw-rw-r-- 1 sunrise sunrise 77K 12月 16 22:21 inc_1703789_0001.omni_bb.jsonl
+{"status": "warming_up", "uptime_s": 0.5, "depth_frames": 0, "jpeg_frames": 0, "depth_hz": 0.0, "min_dist_m": null, "closest_sector": null, "closing_speed_m_s": 0.0, "depth_age_ms": -1, "jpeg_age_ms": -1, "jpeg_bytes": 0}
+=== DONE Policy X / Y Live Audit ===
