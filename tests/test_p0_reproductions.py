@@ -501,7 +501,7 @@ class P0DefectReproductionTests(unittest.TestCase):
         self.assertEqual(res_a[0].cmd_frame.seq_id, out_b.cmd_frame.seq_id)
 
     def test_inf_p0_1_compose_missing_memlock_and_unprivileged_af_can_host_net(self) -> None:
-        """INF-P0-1: docker-compose.rdkx5.yml 缺 IPC_LOCK/memlock，且非实时容器设 host 网络。"""
+        """INF-P0-1: 校验 rt-gateway 已修复有界 ulimits.memlock 且未授 IPC_LOCK；记录非实时容器仍保留 host 网络。"""
         yml_text = (ROOT / "docker" / "docker-compose.rdkx5.yml").read_text(encoding="utf-8")
         services = _parse_compose_services_stdlib(yml_text)
 
@@ -509,7 +509,10 @@ class P0DefectReproductionTests(unittest.TestCase):
         caps = rt.get("cap_add") or []
         self.assertNotIn("IPC_LOCK", caps)
         self.assertNotIn("CAP_IPC_LOCK", caps)
-        self.assertNotIn("ulimits", rt)
+        ulimits = rt.get("ulimits")
+        self.assertIsInstance(ulimits, dict)
+        self.assertEqual(ulimits.get("soft"), "268435456")
+        self.assertEqual(ulimits.get("hard"), "268435456")
 
         self.assertEqual(services["ai-perception"].get("network_mode"), "host")
         self.assertEqual(services["ops-agent"].get("network_mode"), "host")

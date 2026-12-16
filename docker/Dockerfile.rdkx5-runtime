@@ -1,0 +1,33 @@
+# RDK X5 (aarch64) 轻量运行时基础镜像：Ubuntu 22.04 + SocketCAN / 实时排障工具链
+# 说明：
+#   1. /workspace 与 /opt/tros/humble 通过 docker-compose.rdkx5.yml 运行期只读挂载注入，
+#      避免把数百 MB 的宿主机 TROS.B SDK 重复打入三容器镜像层。
+#   2. 预装 python3、iproute2、can-utils、stress-ng、rt-tests (cyclictest)、curl，
+#      同时满足 rt-gateway / ai-perception / ops-agent 与 M2 隔离压测需求。
+
+FROM --platform=linux/arm64 ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/workspace/edge-ros2:/workspace/ops-agent
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    iproute2 \
+    can-utils \
+    stress-ng \
+    rt-tests \
+    curl \
+    ca-certificates \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# 预建运行期挂载点，确保宿主机 bind mount 目标路径存在
+RUN mkdir -p /workspace /opt/tros/humble /userdata/.roslog /data/blackbox
+
+WORKDIR /workspace
+
+# 容器内如需启用 TROS.B / ROS 2 Humble，可在启动命令中先 source /opt/tros/humble/setup.bash
+CMD ["bash"]
