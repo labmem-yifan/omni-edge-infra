@@ -1,0 +1,251 @@
+=== [Stage 0] RDK X5 System 1 Full-Stack Pre-check ===
+DATE: 2026-12-20T21:35:36+08:00
+[baseline] bpu0=0% temp_mC=37330 mem=1417/7080MB
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+       7745920  241060      0     211       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         96000    2000      0       0       0       0 
+
+=== [Stage 1] Launch GS130W Stereo (v2.4_int8 @ 10fps) + JPU SHM + YOLOv12n + :8091 Brain ===
+Starting hobot_stereonet (attempt 1/2)...
+StereoNet publishing after 11s (attempt 1)
+--- ROS2 Topic Rates (Depth & YOLO) ---
+DEPTH_HZ:
+WARNING: topic [/StereoNetNode/stereonet_depth] does not appear to be published yet
+YOLO_HZ:
+
+[dual_bpu_active] bpu0=62% temp_mC=47247 mem=1687/7080MB
+BRAIN_HEALTH:
+{"status": "ok", "uptime_s": 16.9, "depth_frames": 161, "det_msgs": 149, "plan_hz": 9.97, "solve_ms": 35.365, "age_ms": 129, "min_dist_m": 0.3221, "forward_min_dist_m": 0.4496, "tracked_count": 1, "cbf_reason": "PASS_THROUGH", "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}}
+BRAIN_CHUNK:
+{"ready": true, "timestamp_ms": 2170545, "wall_time_iso": "2026-12-20T21:36:23", "age_ms": 60, "det_msgs": 150, "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}, "chunk": {"created_ts_ms": 2170485, "dt_ms": 100, "steps": [[-0.25, 0.8907], [-0.25, -0.0203], [-0.25, 0.2687], [-0.2378, 0.8222], [-0.1887, 0.7709], [-0.2316, 1.1063], [-0.1434, 0.3502], [-0.1167, 0.9801], [-0.1993, 0.7001], [-0.0126, 0.673]], "nominal_v0_m_s": -0.25, "nominal_w0_rad_s": 0.8907, "cbf_safe_v0_m_s": -0.25, "cbf_safe_w0_rad_s": 0.8907, "cbf_intervened": false, "cbf_reason": "PASS_THROUGH", "min_h": 0.02996, "goal_mode": "free_space", "target_point_2d": [1.571, 0.302], "active_target_id": null, "min_dist_m": 0.3269, "forward_min_dist_m": 0.4507, "solve_ms": 40.258}, "tracked_objects": [{"track_id": 11, "label": "airplane", "x_m": 0.9885, "y_m": -0.2172, "z_m": 0.0271, "vx_m_s": 0.0501, "vy_m_s": -0.0187, "score": 0.363, "last_seen_ms": 2169675, "hits": 6}], "polar_summary": {"valid_pixel_ratio": 0.9958, "sector_count": 36, "ranges_m": [0.3269, 0.7214, 1.2222, 1.2727, 1.2135, 1.211, 1.1682, 1.1123, 1.108, 1.0978, 1.172, 1.229, 1.2016, 1.2356, 1.1467, 1.0947, 1.0843, 1.1319, 1.0551, 0.9839, 1.0164, 0.4844, 0.485, 0.9178, 0.469, 0.4507, 0.4591, 0.4567, 0.4566, 0.4528, 0.4501, 0.4369, 0.4516, 0.4481, 0.4468, 0.4559]}}
+HRUT_DUAL_BPU:
+=====================1=====================
+temperature-->
+	DDR      : 47.1 (C)
+36060
+	BPU      : 47.0 (C)
+	CPU      : 46.7 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1200	1500
+	cpu1: 300	1500	1500
+	cpu2: 300	1500	1500
+	cpu3: 300	1500	1500
+	cpu4: 300	1500	1500
+	cpu5: 300	1500	1500
+	cpu6: 300	1500	1500
+	cpu7: 300	1500	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	68
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+
+=== [Stage 2] Recursive Koopman-MPC + UKF Ablation on Cortex-A55 (Core 2-5, under live Dual-BPU) ===
+{
+  "steps": 200,
+  "seed": 42,
+  "payload_change_at_step": 80,
+  "occlusion_window": [
+    130,
+    144
+  ],
+  "contact_window": [
+    150,
+    159
+  ],
+  "results": {
+    "pcc": {
+      "controller": "pcc",
+      "overall_rmse_mm": 31.98,
+      "nominal_rmse_mm": 24.97,
+      "post_payload_rmse_mm": 35.91,
+      "occlusion_rmse_mm": 27.32,
+      "solve_ms_p50": 0.026,
+      "solve_ms_p99": 0.041,
+      "occlusion_finite": true,
+      "contact_detection": {
+        "detected": true,
+        "hits": 9,
+        "false_positives": 0,
+        "detected_tendon_idx": 1
+      }
+    },
+    "broyden": {
+      "controller": "broyden",
+      "overall_rmse_mm": 43.55,
+      "nominal_rmse_mm": 29.93,
+      "post_payload_rmse_mm": 50.64,
+      "occlusion_rmse_mm": 28.85,
+      "solve_ms_p50": 0.165,
+      "solve_ms_p99": 0.74,
+      "occlusion_finite": true,
+      "contact_detection": {
+        "detected": true,
+        "hits": 9,
+        "false_positives": 0,
+        "detected_tendon_idx": 1
+      }
+    },
+    "koopman_mpc": {
+      "controller": "koopman_mpc",
+      "overall_rmse_mm": 18.89,
+      "nominal_rmse_mm": 9.57,
+      "post_payload_rmse_mm": 23.1,
+      "occlusion_rmse_mm": 18.66,
+      "solve_ms_p50": 10.05,
+      "solve_ms_p99": 10.407,
+      "occlusion_finite": true,
+      "contact_detection": {
+        "detected": true,
+        "hits": 9,
+        "false_positives": 0,
+        "detected_tendon_idx": 1
+      },
+      "world_model_precheck": {
+        "safe_feasible": true,
+        "safe_reason": "OK",
+        "unsafe_feasible": false,
+        "unsafe_reason": "TENDON_PULL_LIMIT"
+      }
+    }
+  }
+}
+[post_koopman] bpu0=67% temp_mC=48078 mem=1685/7080MB
+
+=== [Stage 3] C++20 RT-Gateway (Core 6, SCHED_FIFO 70, mlockall) under LIVE Dual-BPU + JPU + :8091 ===
+S3_CPP_500HZ_LOOPBACK_UNDER_BPU:
+{"lang":"cpp","transport":"loopback","frames":5000,"rate_hz":500,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":0,"tx_errors":0,"rx_count":5000,"crc_errors":0,"tick_jitter_us":{"p50":10.90,"p95":35.18,"p99":47.66,"max":88.87},"compute_us":{"p50":3.92,"p95":10.08,"p99":13.29,"max":26.08},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":80250000.00,"max_jerk_ticks_s3":78875000000.00},"page_faults":{"minor":330,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":4980}}
+[post_cpp_500hz] bpu0=67% temp_mC=47443 mem=1685/7080MB
+S3_CAN0_BEFORE:
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+       8147584  253612      0     211       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         96000    2000      0       0       0       0 
+S3_CPP_100HZ_CAN0_UNDER_BPU:
+{"lang":"cpp","transport":"socketcan","frames":1000,"rate_hz":100,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":1000,"tx_errors":0,"rx_count":0,"crc_errors":0,"tick_jitter_us":{"p50":22.41,"p95":43.81,"p99":54.32,"max":64.04},"compute_us":{"p50":54.50,"p95":79.25,"p99":87.29,"max":190.29},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":3210000.00,"max_jerk_ticks_s3":584000000.00},"page_faults":{"minor":294,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":3084}}
+S3_CAN0_AFTER:
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+       8260096  256628      0     211       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+        144000    3000      0       0       0       0 
+[post_cpp_can0] bpu0=65% temp_mC=47736 mem=1688/7080MB
+HRUT_PEAK:
+=====================1=====================
+temperature-->
+	DDR      : 47.8 (C)
+46515
+	BPU      : 46.7 (C)
+	CPU      : 47.0 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1500	1500
+	cpu1: 300	1500	1500
+	cpu2: 300	1200	1500
+	cpu3: 300	1500	1500
+	cpu4: 300	1200	1500
+	cpu5: 300	1500	1500
+	cpu6: 300	1200	1500
+	cpu7: 300	1200	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	61
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+
+=== [Stage 3B] Brain Health Post-Run & Log Tail ===
+BRAIN_HEALTH_FINAL:
+{"status": "ok", "uptime_s": 43.6, "depth_frames": 428, "det_msgs": 407, "plan_hz": 10.0, "solve_ms": 33.512, "age_ms": 49, "min_dist_m": 0.3141, "forward_min_dist_m": 0.4475, "tracked_count": 1, "cbf_reason": "PASS_THROUGH", "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}}
+BRAIN_CHUNK_FINAL:
+{"ready": true, "timestamp_ms": 2197253, "wall_time_iso": "2026-12-20T21:36:49", "age_ms": 77, "det_msgs": 407, "goal": {"mode": "free_space", "target_label": "person", "standoff_m": 0.9, "goal_x_m": 1.5, "goal_y_m": 0.0, "max_vx_m_s": 0.45}, "chunk": {"created_ts_ms": 2197176, "dt_ms": 100, "steps": [[-0.25, -1.25], [-0.25, -0.707], [-0.25, -0.155], [-0.2161, -0.1286], [-0.0394, -0.5943], [0.0023, 0.0239], [-0.1743, 0.1154], [-0.2273, 0.4296], [-0.1617, 1.0039], [-0.1108, 1.1762]], "nominal_v0_m_s": -0.25, "nominal_w0_rad_s": -1.25, "cbf_safe_v0_m_s": -0.25, "cbf_safe_w0_rad_s": -1.25, "cbf_intervened": false, "cbf_reason": "PASS_THROUGH", "min_h": 0.02104, "goal_mode": "free_space", "target_point_2d": [1.599, 0.062], "active_target_id": null, "min_dist_m": 0.3141, "forward_min_dist_m": 0.4475, "solve_ms": 33.512}, "tracked_objects": [{"track_id": 19, "label": "airplane", "x_m": 0.9374, "y_m": -0.2032, "z_m": 0.0246, "vx_m_s": -0.0904, "vy_m_s": 0.0161, "score": 0.283, "last_seen_ms": 2196774, "hits": 8}], "polar_summary": {"valid_pixel_ratio": 0.9963, "sector_count": 36, "ranges_m": [0.3141, 0.6278, 1.1407, 1.1991, 1.1654, 1.1259, 1.1042, 1.0773, 1.1228, 1.1465, 1.2023, 1.245, 1.2005, 1.2181, 1.1334, 1.0432, 1.1275, 1.1138, 1.0841, 1.045, 1.0456, 0.4855, 0.4881, 0.8982, 0.469, 0.4475, 0.458, 0.45, 0.4439, 0.4434, 0.4477, 0.4382, 0.453, 0.4523, 0.4483, 0.4574]}}
+YOLO_PERF_SAMPLE:
+header:
+  stamp:
+    sec: 2203
+    nanosec: 587500217
+  frame_id: '612'
+fps: 10
+perfs:
+- type: yolov12n_detect_bayese_640x640_nv12_recvedimg
+  stamp_start:
+    sec: 2203
+    nanosec: 587500217
+  stamp_end:
+    sec: 1797773816
+    nanosec: 195509030
+  time_ms_duration: -1819684416.0
+- type: yolov12n_detect_bayese_640x640_nv12_preprocess
+  stamp_start:
+    sec: 1797773816
+    nanosec: 195509030
+  stamp_end:
+    sec: 1797773816
+    nanosec: 198164102
+  time_ms_duration: 3.0
+- type: yolov12n_detect_bayese_640x640_nv12_predict_infer
+  stamp_start:
+    sec: 1797773816
+    nanosec: 198281768
+  stamp_end:
+    sec: 1797773816
+    nanosec: 221243009
+  time_ms_duration: 22.0
+- type: yolov12n_detect_bayese_640x640_nv12_predict_parse
+  stamp_start:
+    sec: 0
+    nanosec: 0
+  stamp_end:
+    sec: 0
+    nanosec: 0
+  time_ms_duration: 0.0
+- type: yolov12n_detect_bayese_640x640_nv12_postprocess
+  stamp_start:
+    sec: 1797773816
+    nanosec: 221281634
+  stamp_end:
+    sec: 1797773816
+=== SYSTEM 1 FULL-STACK BENCH COMPLETE ===
+
+=== [Stage 4] Cleanup & Thermal/BPU Cooldown Check ===
+POST_CLEANUP_BPU0_RATIO: 0
+POST_CLEANUP_TEMP_MC: 44121
+POST_CLEANUP_MEM: 1423/7080MB

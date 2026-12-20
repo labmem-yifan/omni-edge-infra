@@ -246,3 +246,11 @@
   2. **跨平台编译与管道退出码吞没**：`rt_gateway_bench.cpp` 改用 Linux `clock_gettime(CLOCK_MONOTONIC)` 后，残留的 `start_steady` 在 Linux `g++ 11.2.0 -Wall -Wextra -Werror` 下触发 `unused-but-set-variable`；更隐蔽的是外层 `ssh "... bash run.sh | tee log.txt"` 因 `tee` 返回 `0` 掩盖了编译失败退出码。改用 `#ifdef __linux__ / #else` 隔离变量，并用 `bash ... > log 2>&1; rc=$?; cat log; exit $rc` 保留真实退出码。
   3. **`500Hz` 下 `RTC` 周期与频率耦合**：首版 `i % 40 == 0` 在 `500Hz` 时变成每 `80ms` 发一次新块，会重新触发 `战例 #25` 的冻结窗饥饿；已改为 `chunk_every = round(0.4 * rate_hz)`。
   4. **`schedutil` 导致空载比满载慢**：`C++20` `compute_us p50` 在空载 `100Hz` 为 `15.17 μs`，在 4 核 `stress-ng` 拉满 `1500 MHz` 的 `500Hz` 下反降至 **`3.54 μs`**（`p99=6.62 μs`, `hot_minor=0`）；同时证实 `G3` 无 `SCHED_FIFO` 同核 CFS 下哪怕 `C++20` 也会出现 **`7561.34 μs`** 尾延迟尖峰。
+
+### 战例 #30：GS130W 冷启动右眼 `falied wake (-217)`、双 BPU 真实 DDR 争抢翻倍与 A55 纯 Python `Koopman-MPC` 天花板
+- **实测报告**：[case-05-rdkx5-sys1-fullstack-vision-koopman-rt.md](../profiling/case-05-rdkx5-sys1-fullstack-vision-koopman-rt.md) / [2026-12-20-rdkx5-sys1-fullstack-live.txt](file:///d:/Projects/omni-edge-infra/experiments/m2_cpp_bench/logs/2026-12-20-rdkx5-sys1-fullstack-live.txt)
+- **本轮真实抓到的 4 个现场现象**：
+  1. **首次拉起 `hobot_stereonet` 假成功陷阱**：脚本退出码为 `0`，但 `bpu0=0%`、`depth_frames=0`；查 `dmesg` 定位 `sensor0 (i2c4@0x32)` 正常，而 `sensor1 (i2c6@0x33)` 冷启动报 `camera_init_result cmd: falied wake`（`create_and_run_vflow ret -217`）。给启动函数加“检测 `publish result` + 遇 `-217` 自动重试 1 次”后立刻锁稳出流（`428` 深度帧 / `407` YOLO 帧）。
+  2. **真实双 BPU + JPU 对 DDR 带宽争抢**：同在 `Core 6 SCHED_FIFO 70 + mlockall` 下，叠加真实双 BPU（`bpu0=61%~68%`）后，`C++20` `500Hz compute p99` 从 `6.62 → 13.29 μs`（**`2.0×`**），`can0 compute max` 从 `98.00 → 190.29 μs`（**`1.94×`**），但仍仅占周期 `0.66%` / `1.9%`、`hot_minor=0`、`ERROR-ACTIVE (tx 0 rx 0)`。
+  3. **A55 上纯 Python 规划/控制天花板实测**：`:8091 MPPI+ZCBF` 耗时 `33.5~40.3 ms`（极限 `~25~30 Hz`），`Recursive Koopman-MPC` 耗时 **`10.05 / 10.41 ms`**（比 x86 慢 **`9.6×`**，刚好顶死 `100Hz`）；真机未要求 `≥100Hz` 前暂不重写，触红线再下沉 C++20 静态矩阵。
+  4. **Windows `ssh.exe` 管道 `|` 与 `dnn_node_example` 假负耗时**：再次验证远程 `grep` 必须用 `-e` 而非 `\|`；同时注意 `YOLOv12n` `recvedimg` 打印负耗时是官方把单调时钟与墙钟相减的显示 bug，应只看 `preprocess=3.0 ms + infer=22.0 ms`。
