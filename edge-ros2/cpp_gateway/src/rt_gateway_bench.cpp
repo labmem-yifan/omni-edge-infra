@@ -332,6 +332,8 @@ int main(int argc, char** argv) {
     std::uint16_t chunk_id = 0U;
     std::uint32_t crc_errors = 0U;
     std::uint32_t rx_count = 0U;
+    std::uint32_t tx_ok = 0U;
+    std::uint32_t tx_errors = 0U;
     double prev_x = 1200.0;
     double prev_v = 0.0;
     double prev_a = 0.0;
@@ -347,24 +349,40 @@ int main(int argc, char** argv) {
     cmd.req_state = static_cast<std::uint8_t>(FsmState::ACTIVE);
     cmd.exec_mode = static_cast<std::uint8_t>(ExecMode::VLA);
 
-    auto start_steady = std::chrono::steady_clock::now();
+    const int chunk_every = std::max(1, static_cast<int>(std::llround(0.4 * static_cast<double>(rate_hz))));
 #ifdef __linux__
+    struct timespec start_ts {};
     struct timespec next_ts {};
-    ::clock_gettime(CLOCK_MONOTONIC, &next_ts);
+    ::clock_gettime(CLOCK_MONOTONIC, &start_ts);
+    next_ts = start_ts;
+    struct rusage ru_before {};
+    const bool has_ru_before = (::getrusage(RUSAGE_SELF, &ru_before) == 0);
+#else
+    auto start_steady = std::chrono::steady_clock::now();
 #endif
 
     for (int i = 0; i < frames; ++i) {
+#ifdef __linux__
+        struct timespec wake_ts {};
+        ::clock_gettime(CLOCK_MONOTONIC, &wake_ts);
+        const double expected_ns = static_cast<double>(i) * static_cast<double>(period_ns);
+        const double actual_ns =
+            static_cast<double>(wake_ts.tv_sec - start_ts.tv_sec) * 1e9 +
+            static_cast<double>(wake_ts.tv_nsec - start_ts.tv_nsec);
+        jitter_us.push_back(std::abs(actual_ns - expected_ns) / 1000.0);
+#else
         const auto wake_now = std::chrono::steady_clock::now();
         const double expected_ns = static_cast<double>(i) * static_cast<double>(period_ns);
         const double actual_ns = static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(wake_now - start_steady).count());
         jitter_us.push_back(std::abs(actual_ns - expected_ns) / 1000.0);
+#endif
 
         const auto t0 = std::chrono::steady_clock::now();
         const std::uint32_t sim_now_ms = static_cast<std::uint32_t>(i) * dt_ms;
 
-        // 每 40 拍 (400ms @ 100Hz) 模拟一次大幅目标跳变 (1200 <-> 2900)，叠加 inject_delay_ms 验证 RTC 完整冻结+融合窗口
-        if (i % 40 == 0) {
+        // 按 400ms 物理周期触发大幅目标跳变 (1200 <-> 2900)，避免高频下重新引发 RTC 冻结饥饿
+        if (i % chunk_every == 0) {
             ++chunk_id;
             const std::int16_t target = ((chunk_id % 2U) == 1U) ? 1200 : 2900;
             const std::uint32_t issued_ms = (sim_now_ms > inject_delay_ms) ? (sim_now_ms - inject_delay_ms) : 0U;
@@ -393,7 +411,12 @@ int main(int argc, char** argv) {
             tx_frame.len = 48U;
             tx_frame.flags = CANFD_BRS;
             std::memcpy(tx_frame.data, tx_buf.data(), tx_buf.size());
-            (void)::write(can_fd, &tx_frame, sizeof(tx_frame));
+            const ssize_t wn = ::write(can_fd, &tx_frame, sizeof(tx_frame));
+            if (wn == static_cast<ssize_t>(sizeof(tx_frame))) {
+                ++tx_ok;
+            } else {
+                ++tx_errors;
+            }
 
             struct canfd_frame rx_frame {};
             for (;;) {
@@ -448,6 +471,8 @@ int main(int argc, char** argv) {
 
     long minflt = 0;
     long majflt = 0;
+    long hot_minflt = 0;
+    long hot_majflt = 0;
     long maxrss_kb = 0;
 #ifdef __linux__
     if (can_fd >= 0) {
@@ -458,6 +483,10 @@ int main(int argc, char** argv) {
         minflt = ru.ru_minflt;
         majflt = ru.ru_majflt;
         maxrss_kb = ru.ru_maxrss;
+        if (has_ru_before) {
+            hot_minflt = ru.ru_minflt - ru_before.ru_minflt;
+            hot_majflt = ru.ru_majflt - ru_before.ru_majflt;
+        }
     }
 #endif
 
@@ -465,19 +494,22 @@ int main(int argc, char** argv) {
     const StatsSummary cmp = compute_stats(compute_us);
     std::printf(
         "{\"lang\":\"cpp\",\"transport\":\"%s\",\"frames\":%d,\"rate_hz\":%d,"
-        "\"rtc_enabled\":%s,\"inject_delay_ms\":%u,\"rx_count\":%u,\"crc_errors\":%u,"
+        "\"rtc_enabled\":%s,\"inject_delay_ms\":%u,\"tx_ok\":%u,\"tx_errors\":%u,"
+        "\"rx_count\":%u,\"crc_errors\":%u,"
         "\"tick_jitter_us\":{\"p50\":%.2f,\"p95\":%.2f,\"p99\":%.2f,\"max\":%.2f},"
         "\"compute_us\":{\"p50\":%.2f,\"p95\":%.2f,\"p99\":%.2f,\"max\":%.2f},"
         "\"boundary_smoothness\":{\"max_step_delta_ticks\":%.2f,\"max_accel_ticks_s2\":%.2f,\"max_jerk_ticks_s3\":%.2f},"
-        "\"page_faults\":{\"minor\":%ld,\"major\":%ld,\"max_rss_kb\":%ld}}\n",
+        "\"page_faults\":{\"minor\":%ld,\"major\":%ld,\"hot_minor\":%ld,\"hot_major\":%ld,\"max_rss_kb\":%ld}}\n",
         transport.c_str(), frames, rate_hz,
         rtc_enabled ? "true" : "false",
         static_cast<unsigned>(inject_delay_ms),
+        static_cast<unsigned>(tx_ok),
+        static_cast<unsigned>(tx_errors),
         static_cast<unsigned>(rx_count),
         static_cast<unsigned>(crc_errors),
         jit.p50, jit.p95, jit.p99, jit.max,
         cmp.p50, cmp.p95, cmp.p99, cmp.max,
         max_step_delta, max_accel, max_jerk,
-        minflt, majflt, maxrss_kb);
+        minflt, majflt, hot_minflt, hot_majflt, maxrss_kb);
     return 0;
 }

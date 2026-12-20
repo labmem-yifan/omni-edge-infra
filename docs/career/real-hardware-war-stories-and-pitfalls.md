@@ -238,3 +238,11 @@
    - `NUCLEO-H723ZG` 的 `FDCAN1` 占 `PD0/PD1`、`USART3` VCP 占 `PD8/PD9`，`1Mbps` 半双工舵机总线需另选空闲 Zio `USART`（如 `USART2`/`USART6`），确保单拍通信周期 `< 2.0 ms`（塞进 `10 ms` 100Hz 控制拍）；
    - M 核 `MCUboot` 双区回滚分支 `feat/m1-2-mcuboot-dcache`（`3285439`）待合流实刷验证；`protocol v0.2.0` 待接入 `firmware-zephyr/src/main.c`；**A 核暂不上 OS 级双 RootFS**。
 6. **真机物理参数重标定预警**：触手物理样机到货后，必须在真实线绳摩擦、回程间隙与载荷下重新标定自由空间载荷基线系数及 Koopman-MPC 的 `r_abs` / `r_du` 正则权重（仿真参数不可直接照搬上真机）。
+
+### 战例 #29：RDK X5 真机 P2.2 实测新增踩坑（`usb0` 假死、`-Werror` 与 `schedutil` 延迟倒挂）
+- **实测报告**：[case-04-rdkx5-python-vs-cpp20-rtc-bench.md](../profiling/case-04-rdkx5-python-vs-cpp20-rtc-bench.md) / [2026-12-20-rdkx5-py-vs-cpp20-live.txt](file:///d:/Projects/omni-edge-infra/experiments/m2_cpp_bench/logs/2026-12-20-rdkx5-py-vs-cpp20-live.txt)
+- **本轮真实发生的 4 个现场细节**：
+  1. **`USB RNDIS (usb0)` 假死但不重启**：插板后第一次 SSH 成功（`up 8 min`），9 秒后 `ping` 100% 丢包且 Windows `arp -a` 无记录，但 Windows 侧网卡仍显示 `Up 426 Mbps`、板子电源灯常亮；**重新拔插 USB-C 数据线即恢复**（`uptime` 连续证明板子未断电重启）。
+  2. **跨平台编译与管道退出码吞没**：`rt_gateway_bench.cpp` 改用 Linux `clock_gettime(CLOCK_MONOTONIC)` 后，残留的 `start_steady` 在 Linux `g++ 11.2.0 -Wall -Wextra -Werror` 下触发 `unused-but-set-variable`；更隐蔽的是外层 `ssh "... bash run.sh | tee log.txt"` 因 `tee` 返回 `0` 掩盖了编译失败退出码。改用 `#ifdef __linux__ / #else` 隔离变量，并用 `bash ... > log 2>&1; rc=$?; cat log; exit $rc` 保留真实退出码。
+  3. **`500Hz` 下 `RTC` 周期与频率耦合**：首版 `i % 40 == 0` 在 `500Hz` 时变成每 `80ms` 发一次新块，会重新触发 `战例 #25` 的冻结窗饥饿；已改为 `chunk_every = round(0.4 * rate_hz)`。
+  4. **`schedutil` 导致空载比满载慢**：`C++20` `compute_us p50` 在空载 `100Hz` 为 `15.17 μs`，在 4 核 `stress-ng` 拉满 `1500 MHz` 的 `500Hz` 下反降至 **`3.54 μs`**（`p99=6.62 μs`, `hot_minor=0`）；同时证实 `G3` 无 `SCHED_FIFO` 同核 CFS 下哪怕 `C++20` 也会出现 **`7561.34 μs`** 尾延迟尖峰。

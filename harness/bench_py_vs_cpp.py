@@ -22,6 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+try:
+    import resource
+except ImportError:  # Windows 无 POSIX resource 模块
+    resource = None  # type: ignore[assignment]
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "edge-ros2") not in sys.path:
     sys.path.insert(0, str(ROOT / "edge-ros2"))
@@ -175,6 +180,8 @@ def run_python_bench(
     max_accel = 0.0
     max_jerk = 0.0
 
+    chunk_every = max(1, int(round(0.4 * float(rate_hz))))
+    ru_before = resource.getrusage(resource.RUSAGE_SELF) if resource is not None else None
     gc_before = sum(st["collections"] for st in gc.get_stats())
     start_ns = time.perf_counter_ns()
     for i in range(frames):
@@ -184,7 +191,7 @@ def run_python_bench(
 
         t0 = time.perf_counter_ns()
         sim_now_ms = i * dt_ms
-        if i % 40 == 0:
+        if i % chunk_every == 0:
             chunk_id += 1
             target = 1200 if (chunk_id % 2 == 1) else 2900
             issued_ms = sim_now_ms - inject_delay_ms if sim_now_ms > inject_delay_ms else 0
@@ -235,6 +242,17 @@ def run_python_bench(
             time.sleep(rem_s)
 
     gc_after = sum(st["collections"] for st in gc.get_stats())
+    if resource is not None and ru_before is not None:
+        ru_after = resource.getrusage(resource.RUSAGE_SELF)
+        page_faults = {
+            "minor": int(ru_after.ru_minflt),
+            "major": int(ru_after.ru_majflt),
+            "hot_minor": int(ru_after.ru_minflt - ru_before.ru_minflt),
+            "hot_major": int(ru_after.ru_majflt - ru_before.ru_majflt),
+            "max_rss_kb": int(ru_after.ru_maxrss),
+        }
+    else:
+        page_faults = {"minor": 0, "major": 0, "hot_minor": 0, "hot_major": 0, "max_rss_kb": 0}
     return {
         "lang": "python",
         "transport": "loopback",
@@ -252,6 +270,7 @@ def run_python_bench(
             "max_accel_ticks_s2": round(max_accel, 2),
             "max_jerk_ticks_s3": round(max_jerk, 2),
         },
+        "page_faults": page_faults,
     }
 
 
@@ -347,15 +366,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rate-hz", type=int, default=100)
     parser.add_argument("--inject-delay-ms", type=int, default=200)
     parser.add_argument("--cpp-bin", default=None)
+    parser.add_argument("--only", choices=("both", "python", "cpp"), default="both")
     args = parser.parse_args(argv)
 
     cpp_path = Path(args.cpp_bin) if args.cpp_bin else None
-    report = run_comparison(
-        frames=args.frames,
-        rate_hz=args.rate_hz,
-        inject_delay_ms=args.inject_delay_ms,
-        cpp_bin=cpp_path,
-    )
+    if args.only == "python":
+        report = run_python_bench(
+            frames=args.frames,
+            rate_hz=args.rate_hz,
+            rtc_enabled=True,
+            inject_delay_ms=args.inject_delay_ms,
+        )
+    elif args.only == "cpp":
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_path = cpp_path if cpp_path is not None else compile_cpp_bench(Path(tmp))
+            report = run_cpp_bench(
+                bin_path,
+                frames=args.frames,
+                rate_hz=args.rate_hz,
+                rtc_enabled=True,
+                inject_delay_ms=args.inject_delay_ms,
+            )
+    else:
+        report = run_comparison(
+            frames=args.frames,
+            rate_hz=args.rate_hz,
+            inject_delay_ms=args.inject_delay_ms,
+            cpp_bin=cpp_path,
+        )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 

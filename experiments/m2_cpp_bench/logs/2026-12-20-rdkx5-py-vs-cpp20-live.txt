@@ -1,0 +1,231 @@
+=== [0] RDK X5 Environment Baseline ===
+DATE: 2026-12-20T21:12:56+08:00
+Linux ubuntu 6.1.83 #1 SMP PREEMPT Wed Apr  8 21:09:59 CST 2026 aarch64 aarch64 aarch64 GNU/Linux
+g++ (Ubuntu 11.2.0-19ubuntu1) 11.2.0
+Python 3.10.12
+CPU_COUNT: 8
+SCALING_GOVERNOR: schedutil
+SCHED_RT_RUNTIME_US: 950000
+=====================1=====================
+temperature-->
+	DDR      : 36.9 (C)
+	BPU      : 35.9 (C)
+	CPU      : 36.0 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1200	1500
+	cpu1: 300	600	1500
+	cpu2: 300	1200	1500
+	cpu3: 300	1200	1500
+	cpu4: 300	1200	1500
+	cpu5: 300	1200	1500
+	cpu6: 300	1200	1500
+	cpu7: 300	1200	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	0
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+GPU gc8000 frequency information---->
+
+=== [1] Build C++20 RT-Gateway & Cross-Language Wire Parity ===
+Built /home/sunrise/omni-edge-infra/edge-ros2/cpp_gateway/rt_gateway_bench
+CPP_SELFTEST_OK
+PY_HEX: 4d0040e20100030204020300b00408076009540b0000000000000000000000000000000000000000000000000900c683
+CPP_VERIFY: {"ok":true,"seq_id":77,"dof_count":4,"chunk_id":9,"cmd_vec":[1200,1800,2400,2900,0,0,0,0,0,0,0,0,0,0,0,0],"repacked_hex":"4d0040e20100030204020300b00408076009540b0000000000000000000000000000000000000000000000000900c683"}
+WIRE_PARITY_PASS
+
+=== [2] Group 1: 100Hz Isolated RT (Core 6, SCHED_FIFO 70, Idle, N=2000) ===
+G1_PY_100HZ_RT:
+{
+  "lang": "python",
+  "transport": "loopback",
+  "frames": 2000,
+  "rate_hz": 100,
+  "rtc_enabled": true,
+  "inject_delay_ms": 200,
+  "rx_count": 2000,
+  "crc_errors": 0,
+  "gc_collections": 0,
+  "tick_jitter_us": {
+    "p50": 22.75,
+    "p95": 72.53,
+    "p99": 102.47,
+    "max": 105.95
+  },
+  "compute_us": {
+    "p50": 863.25,
+    "p95": 2660.34,
+    "p99": 4274.63,
+    "max": 4582.71
+  },
+  "boundary_smoothness": {
+    "max_step_delta_ticks": 321.0,
+    "max_accel_ticks_s2": 3210000.0,
+    "max_jerk_ticks_s3": 584000000.0
+  },
+  "page_faults": {
+    "minor": 2534,
+    "major": 5,
+    "hot_minor": 38,
+    "hot_major": 0,
+    "max_rss_kb": 14932
+  }
+}
+G1_CPP_100HZ_RT:
+{"lang":"cpp","transport":"loopback","frames":2000,"rate_hz":100,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":0,"tx_errors":0,"rx_count":2000,"crc_errors":0,"tick_jitter_us":{"p50":42.87,"p95":66.08,"p99":68.69,"max":102.84},"compute_us":{"p50":15.17,"p95":17.04,"p99":18.58,"max":22.58},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":3210000.00,"max_jerk_ticks_s3":584000000.00},"page_faults":{"minor":308,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":4848}}
+
+=== [3] Group 2: 500Hz Isolated RT under 4-Core stress-ng (Core 2-5 load, Core 6 RT) ===
+STRESS_PID=6234
+G2_PY_500HZ_RT_STRESSED:
+{
+  "lang": "python",
+  "transport": "loopback",
+  "frames": 10000,
+  "rate_hz": 500,
+  "rtc_enabled": true,
+  "inject_delay_ms": 200,
+  "rx_count": 10000,
+  "crc_errors": 0,
+  "gc_collections": 0,
+  "tick_jitter_us": {
+    "p50": 39.68,
+    "p95": 55.77,
+    "p99": 75.48,
+    "max": 114.48
+  },
+  "compute_us": {
+    "p50": 980.46,
+    "p95": 1066.25,
+    "p99": 1108.46,
+    "max": 1557.92
+  },
+  "boundary_smoothness": {
+    "max_step_delta_ticks": 321.0,
+    "max_accel_ticks_s2": 80250000.0,
+    "max_jerk_ticks_s3": 78875000000.0
+  },
+  "page_faults": {
+    "minor": 2718,
+    "major": 0,
+    "hot_minor": 223,
+    "hot_major": 0,
+    "max_rss_kb": 15472
+  }
+}
+G2_CPP_500HZ_RT_STRESSED_RTC_ON:
+{"lang":"cpp","transport":"loopback","frames":10000,"rate_hz":500,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":0,"tx_errors":0,"rx_count":10000,"crc_errors":0,"tick_jitter_us":{"p50":11.17,"p95":15.66,"p99":21.22,"max":74.46},"compute_us":{"p50":3.54,"p95":5.00,"p99":6.62,"max":12.12},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":80250000.00,"max_jerk_ticks_s3":78875000000.00},"page_faults":{"minor":330,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":4988}}
+G2_CPP_500HZ_RT_STRESSED_RTC_OFF:
+{"lang":"cpp","transport":"loopback","frames":2000,"rate_hz":500,"rtc_enabled":false,"inject_delay_ms":200,"tx_ok":0,"tx_errors":0,"rx_count":2000,"crc_errors":0,"tick_jitter_us":{"p50":10.01,"p95":14.62,"p99":22.63,"max":57.79},"compute_us":{"p50":3.17,"p95":4.12,"p99":6.17,"max":10.42},"boundary_smoothness":{"max_step_delta_ticks":1700.00,"max_accel_ticks_s2":425000000.00,"max_jerk_ticks_s3":425000000000.00},"page_faults":{"minor":294,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":3088}}
+
+=== [4] Group 3: 500Hz Co-located CFS Contention (Core 2-5 w/ stress-ng, no RT/no mlock, N=5000) ===
+G3_PY_500HZ_CFS_STRESSED:
+{
+  "lang": "python",
+  "transport": "loopback",
+  "frames": 5000,
+  "rate_hz": 500,
+  "rtc_enabled": true,
+  "inject_delay_ms": 200,
+  "rx_count": 5000,
+  "crc_errors": 0,
+  "gc_collections": 0,
+  "tick_jitter_us": {
+    "p50": 75.32,
+    "p95": 90.19,
+    "p99": 14388.84,
+    "max": 28946.38
+  },
+  "compute_us": {
+    "p50": 871.79,
+    "p95": 945.54,
+    "p99": 1031.63,
+    "max": 21170.27
+  },
+  "boundary_smoothness": {
+    "max_step_delta_ticks": 321.0,
+    "max_accel_ticks_s2": 80250000.0,
+    "max_jerk_ticks_s3": 78875000000.0
+  },
+  "page_faults": {
+    "minor": 2570,
+    "major": 0,
+    "hot_minor": 120,
+    "hot_major": 0,
+    "max_rss_kb": 15316
+  }
+}
+G3_CPP_500HZ_CFS_STRESSED:
+{"lang":"cpp","transport":"loopback","frames":5000,"rate_hz":500,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":0,"tx_errors":0,"rx_count":5000,"crc_errors":0,"tick_jitter_us":{"p50":68.42,"p95":79.11,"p99":106.18,"max":7561.34},"compute_us":{"p50":4.42,"p95":6.54,"p99":7.83,"max":124.38},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":80250000.00,"max_jerk_ticks_s3":78875000000.00},"page_faults":{"minor":196,"major":0,"hot_minor":20,"hot_major":0,"max_rss_kb":1648}}
+THERMAL_POST_STRESS:
+=====================1=====================
+temperature-->
+	DDR      : 42.0 (C)
+	BPU      : 41.2 (C)
+	CPU      : 41.2 (C)
+cpu frequency-->
+	      min(M)	cur(M)	max(M)
+	cpu0: 300	1500	1500
+	cpu1: 300	1500	1500
+	cpu2: 300	1500	1500
+	cpu3: 300	1500	1500
+	cpu4: 300	1500	1500
+	cpu5: 300	1500	1500
+	cpu6: 300	1500	1500
+	cpu7: 300	1500	1500
+bpu status information---->
+	      min(M)	cur(M)	max(M)	ratio
+	bpu0: 500	1000	1000	0
+ddr frequency information---->
+	      min(M)	cur(M)	max(M)
+	ddr:  266	4266	4266
+GPU gc8000 frequency information---->
+
+=== [5] Group 4: Physical 1M/5Mbps CAN-FD (can0, TCAN4550 20MHz clock, N=1000 @ 100Hz) ===
+CAN0_BEFORE:
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 123) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+           256       8      0       5       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+             0       0      0       0       0       0 
+MCORE_UART_SNAPSHOT:
+
+CAN0_CANDUMP_PROBE:
+  can0  201  [32]  D5 6C 48 40 0E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 4B AC 00 00 00 00 00 00
+  can0  201  [32]  D6 6C 52 40 0E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 1B CD 00 00 00 00 00 00
+  can0  201  [32]  D7 6C 5C 40 0E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 4A D8 00 00 00 00 00 00
+  can0  201  [32]  D8 6C 66 40 0E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 82 A7 00 00 00 00 00 00
+  can0  201  [32]  D9 6C 70 40 0E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 36 51 00 00 00 00 00 00
+G4_CPP_100HZ_CAN0_RT:
+{"lang":"cpp","transport":"socketcan","frames":1000,"rate_hz":100,"rtc_enabled":true,"inject_delay_ms":200,"tx_ok":1000,"tx_errors":0,"rx_count":0,"crc_errors":0,"tick_jitter_us":{"p50":14.70,"p95":54.29,"p99":76.48,"max":81.43},"compute_us":{"p50":23.21,"p95":90.25,"p99":94.38,"max":98.00},"boundary_smoothness":{"max_step_delta_ticks":321.00,"max_accel_ticks_s2":3210000.00,"max_jerk_ticks_s3":584000000.00},"page_faults":{"minor":293,"major":0,"hot_minor":0,"hot_major":0,"max_rss_kb":3092}}
+CAN0_AFTER:
+5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1024
+    link/can  promiscuity 0 minmtu 0 maxmtu 0 
+    can <FD> state ERROR-WARNING (berr-counter tx 0 rx 0) restart-ms 0 
+	  bitrate 1000000 sample-point 0.850 
+	  tq 50 prop-seg 8 phase-seg1 8 phase-seg2 3 sjw 1
+	  m_can: tseg1 2..256 tseg2 2..128 sjw 1..128 brp 1..512 brp-inc 1
+	  dbitrate 5000000 dsample-point 0.750 
+	  dtq 50 dprop-seg 1 dphase-seg1 1 dphase-seg2 1 dsjw 1
+	  m_can: dtseg1 1..32 dtseg2 1..16 dsjw 1..16 dbrp 1..32 dbrp-inc 1
+	  clock 20000000 
+	  re-started bus-errors arbit-lost error-warn error-pass bus-off
+	  0          0          0          1          0          0         numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 parentbus spi parentdev spi5.0 
+    RX:  bytes packets errors dropped  missed   mcast           
+        126400    3450      0     211       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+         48000    1000      0       0       0       0 
+
+=== P2.2 RDK X5 BENCHMARK COMPLETE ===
