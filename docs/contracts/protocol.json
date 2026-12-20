@@ -1,5 +1,11 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "compat": {
+    "major": 0,
+    "minor": 2,
+    "patch": 0,
+    "min_compat_minor": 1
+  },
   "bus": {
     "name": "can0",
     "mtu_bytes": 64,
@@ -30,9 +36,26 @@
       "TIME_SYNC": 4,
       "CAPABILITY_QUERY": 5,
       "CAPABILITY_REPORT": 6,
+      "MANIFEST_HANDSHAKE_REQ": 7,
+      "MANIFEST_HANDSHAKE_RSP": 8,
       "OTA_BEGIN": 16,
       "OTA_CHUNK": 17,
       "OTA_COMMIT": 18
+    },
+    "embodiment_type": {
+      "UNKNOWN": 0,
+      "DIFF_CHASSIS_2DOF": 1,
+      "TENDON_TENTACLE_3DOF": 2,
+      "TENDON_TENTACLE_4DOF": 3,
+      "ARM_6DOF": 4,
+      "HAND_16DOF": 5
+    },
+    "ctrl_space": {
+      "NONE": 0,
+      "VEL_2DOF": 1,
+      "POSITION_TICKS": 2,
+      "TENDON_DELTA_01MM": 3,
+      "TORQUE_MN": 4
     }
   },
   "bitmasks": {
@@ -42,13 +65,25 @@
       "UNDERVOLTAGE": 2,
       "TIPOVER": 3,
       "ESTOP_HW": 4,
-      "CRC_ERROR_BURST": 5
+      "CRC_ERROR_BURST": 5,
+      "TENDON_OVERLOAD": 6,
+      "SERVO_OVERTEMP": 7,
+      "VERSION_MISMATCH": 8,
+      "DOF_MISMATCH": 9
     },
     "capability_bits": {
       "CHASSIS_DIFF": 0,
       "IMU_6DOF": 1,
       "POWER_INA260": 2,
-      "ARM_EXTENSION": 3
+      "ARM_EXTENSION": 3,
+      "TACTILE_FSR": 4,
+      "TENDON_TENTACLE": 5
+    },
+    "event_flag_bits": {
+      "CONTACT_DETECTED": 0,
+      "TACTILE_ACTIVE": 1,
+      "IMU_VALID": 2,
+      "HANDSHAKE_OK": 3
     }
   },
   "frames": [
@@ -134,6 +169,65 @@
         {"name": "seq_id", "type": "uint16", "desc": "Echoed management seq_id"},
         {"name": "arg_u32", "type": "uint32", "desc": "Capability mask / acked offset"},
         {"name": "payload", "type": "bytes[48]", "desc": "Opaque response payload"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "CMD_ACTUATOR_VEC",
+      "can_id": "0x111",
+      "direction": "A_TO_M",
+      "rate_hz": 100,
+      "description": "Universal N-DOF (up to 16) actuator command envelope + heartbeat (v0.2)",
+      "fields": [
+        {"name": "seq_id", "type": "uint16", "desc": "Monotonic command sequence counter"},
+        {"name": "a_ts_ms", "type": "uint32", "desc": "A-core monotonic timestamp (ms)"},
+        {"name": "embodiment_id", "type": "uint8", "desc": "embodiment_type enum"},
+        {"name": "ctrl_space", "type": "uint8", "desc": "ctrl_space enum"},
+        {"name": "dof_count", "type": "uint8", "desc": "Active channels in cmd_vec (0-16)"},
+        {"name": "req_state", "type": "uint8", "desc": "Requested FSM state"},
+        {"name": "exec_mode", "type": "uint8", "desc": "Active motion lease owner (exec_mode)"},
+        {"name": "flags", "type": "uint8", "desc": "Control flags"},
+        {"name": "cmd_vec", "type": "int16[16]", "desc": "Universal N-DOF actuator commands (unused channels = 0)"},
+        {"name": "chunk_id", "type": "uint16", "desc": "RTC action chunk identifier"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "TLM_ACTUATOR_FAST",
+      "can_id": "0x211",
+      "direction": "M_TO_A",
+      "rate_hz": 100,
+      "description": "Universal N-DOF fast actuator telemetry + safety veto/event flags (v0.2)",
+      "fields": [
+        {"name": "seq_id", "type": "uint16", "desc": "Shared M-core tick sequence anchor for 0x211/0x212 sync"},
+        {"name": "m_ts_ms", "type": "uint32", "desc": "M-core tick uptime (ms)"},
+        {"name": "echo_cmd_seq", "type": "uint16", "desc": "Last valid CMD_ACTUATOR_VEC seq_id for RTT"},
+        {"name": "embodiment_id", "type": "uint8", "desc": "embodiment_type enum"},
+        {"name": "dof_count", "type": "uint8", "desc": "Active channels in pos_vec (0-16)"},
+        {"name": "fsm_state", "type": "uint8", "desc": "Current M-core FSM state"},
+        {"name": "event_flags", "type": "uint8", "desc": "Non-veto event_flag_bits bitmask"},
+        {"name": "fault_bits", "type": "uint16", "desc": "Active safety_veto_bits bitmask"},
+        {"name": "pos_vec", "type": "int16[16]", "desc": "Measured actuator positions (unused channels = 0)"},
+        {"name": "max_load_pm", "type": "uint16", "desc": "Peak actuator load (permille 0-1000)"},
+        {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
+      ]
+    },
+    {
+      "name": "TLM_SENSOR_SYNC",
+      "can_id": "0x212",
+      "direction": "M_TO_A",
+      "rate_hz": 100,
+      "description": "Synchronized tactile FSR, tip IMU, and power/thermal telemetry (v0.2)",
+      "fields": [
+        {"name": "seq_id", "type": "uint16", "desc": "Shared M-core tick sequence anchor matching 0x211"},
+        {"name": "m_ts_ms", "type": "uint32", "desc": "M-core tick uptime (ms)"},
+        {"name": "tactile_mv", "type": "uint16[8]", "desc": "FSR tactile ADC voltages (mV)"},
+        {"name": "imu_accel_mg", "type": "int16[3]", "desc": "Tip IMU accel X/Y/Z (mg)"},
+        {"name": "imu_gyro_mdps", "type": "int16[3]", "desc": "Tip IMU gyro X/Y/Z (mdps / scaled)"},
+        {"name": "bus_mv", "type": "uint16", "desc": "Bus voltage (mV)"},
+        {"name": "total_curr_ma", "type": "uint16", "desc": "Total actuator current (mA)"},
+        {"name": "max_temp_dc", "type": "int16", "desc": "Peak servo/MCU temp (0.1 deg C)"},
+        {"name": "sensor_mask", "type": "uint16", "desc": "Valid sensor channel bitmask"},
         {"name": "crc16", "type": "uint16", "desc": "CRC-16/CCITT-FALSE over preceding bytes"}
       ]
     }

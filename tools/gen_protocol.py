@@ -1,57 +1,116 @@
 #!/usr/bin/env python3
-"""从唯一契约 docs/contracts/protocol.json 自动生成 C 与 Python 双端 CAN-FD 编解码器。
+"""从唯一契约 docs/contracts/protocol.json 自动生成 C11 / C++20 / Python / Vector .dbc 四端产物。
 
 设计原则：
   1. 严格保持纯 Python 3.12 标准库零第三方依赖，确保裸机/CI 离线环境随时可运行；
-  2. 双端结构体大小、字段顺序、枚举值、位图定义、CRC-16/CCITT-FALSE 算法完全同源，
-     从根源杜绝“C 端改了一个字节而 Python 端忘改”造成的静默解析错位；
-  3. 严禁手动编辑本脚本输出的 omni_proto.h 与 proto.py。
+  2. 四端结构体大小、字段顺序、枚举值、位图定义、版本兼容范围与 wire_hash、CRC-16 完全同源；
+  3. 严禁手动编辑本脚本生成的 omni_proto.h、proto.py、omni_proto_v2.hpp 与 omni_proto.dbc。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import struct
+import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# 工程根目录与唯一契约/双端生成产物路径
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = ROOT / "docs" / "contracts" / "protocol.json"
 C_OUT_PATH = ROOT / "firmware-zephyr" / "include" / "omni_proto.h"
 PY_OUT_PATH = ROOT / "edge-ros2" / "omni_gateway" / "proto.py"
+CPP_OUT_PATH = ROOT / "edge-ros2" / "cpp_gateway" / "include" / "omni_proto_v2.hpp"
+DBC_OUT_PATH = ROOT / "docs" / "contracts" / "omni_proto.dbc"
 
-# 契约抽象类型 -> (C 原生定宽类型, Python struct 格式符, 字节长度)
-# 注意：协议约定双端均为小端序 (Little-Endian, '<')，对应 ARM64 与 Cortex-M7 原生字节序
-TYPE_MAP = {
-    "uint8": ("uint8_t", "B", 1),
-    "int8": ("int8_t", "b", 1),
-    "uint16": ("uint16_t", "H", 2),
-    "int16": ("int16_t", "h", 2),
-    "uint32": ("uint32_t", "I", 4),
-    "int32": ("int32_t", "i", 4),
+# 契约抽象类型 -> (C/C++ 定宽类型, Python struct 格式符, 字节长度, 是否有符号)
+TYPE_MAP: dict[str, tuple[str, str, int, bool]] = {
+    "uint8": ("uint8_t", "B", 1, False),
+    "int8": ("int8_t", "b", 1, True),
+    "uint16": ("uint16_t", "H", 2, False),
+    "int16": ("int16_t", "h", 2, True),
+    "uint32": ("uint32_t", "I", 4, False),
+    "int32": ("int32_t", "i", 4, True),
 }
 
-# 匹配定长字节数组字段声明，例如 "bytes[48]"
 BYTES_RE = re.compile(r"^bytes\[(\d+)\]$")
+INT_ARRAY_RE = re.compile(r"^(uint8|int8|uint16|int16|uint32|int32)\[(\d+)\]$")
 
 
-def parse_field_type(ftype: str) -> tuple[str, str, int, int | None]:
-    """解析契约字段类型，返回 (C类型名, struct格式字符, 占字节数, 若为字节数组则返回数组长度)。"""
+@dataclass(frozen=True)
+class ParsedFieldType:
+    """字段抽象类型的归一化解析结果，供 C11 / C++20 / Python / DBC 四端共享。"""
+
+    kind: str  # "scalar" | "bytes" | "int_array"
+    c_type: str
+    struct_fmt: str
+    total_bytes: int
+    elem_bytes: int
+    array_len: int | None
+    signed: bool
+
+
+def parse_field_type(ftype: str) -> ParsedFieldType:
+    """解析标量、定长字节数组 bytes[N] 及定长整数数组 int16[N]。"""
     if ftype in TYPE_MAP:
-        c_type, fmt, size = TYPE_MAP[ftype]
-        return c_type, fmt, size, None
-    match = BYTES_RE.match(ftype)
-    if match:
-        length = int(match.group(1))
-        return "uint8_t", f"{length}s", length, length
+        c_type, fmt, size, signed = TYPE_MAP[ftype]
+        return ParsedFieldType("scalar", c_type, fmt, size, size, None, signed)
+    match_bytes = BYTES_RE.match(ftype)
+    if match_bytes:
+        length = int(match_bytes.group(1))
+        if length <= 0:
+            raise ValueError(f"Array length must be > 0: {ftype}")
+        return ParsedFieldType("bytes", "uint8_t", f"{length}s", length, 1, length, False)
+    match_arr = INT_ARRAY_RE.match(ftype)
+    if match_arr:
+        base_type, count_str = match_arr.group(1), match_arr.group(2)
+        count = int(count_str)
+        if count <= 0:
+            raise ValueError(f"Array length must be > 0: {ftype}")
+        c_type, fmt, elem_size, signed = TYPE_MAP[base_type]
+        return ParsedFieldType("int_array", c_type, f"{count}{fmt}", elem_size * count, elem_size, count, signed)
     raise ValueError(f"Unsupported field type: {ftype}")
 
 
+def _parse_compat(contract: dict[str, Any]) -> tuple[int, int, int, int]:
+    """提取语义化版本与最小兼容次版本号；若未声明 compat 则从 version 字符串推导。"""
+    if "compat" in contract:
+        cfg = contract["compat"]
+        return int(cfg["major"]), int(cfg["minor"]), int(cfg["patch"]), int(cfg["min_compat_minor"])
+    parts = [int(p) for p in str(contract.get("version", "0.1.0")).split(".")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2], parts[1]
+
+
+def compute_wire_hash(contract: dict[str, Any]) -> int:
+    """仅对线缆布局字段计算确定性 CRC32，注释/desc 修改不会改变 wire_hash。"""
+    canonical = {
+        "mtu_bytes": contract["bus"]["mtu_bytes"],
+        "frames": [
+            {
+                "name": frame["name"],
+                "can_id": int(frame["can_id"], 16) if isinstance(frame["can_id"], str) else int(frame["can_id"]),
+                "fields": [{"name": f["name"], "type": f["type"]} for f in frame["fields"]],
+            }
+            for frame in contract["frames"]
+        ],
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return zlib.crc32(blob) & 0xFFFFFFFF
+
+
+def _camel_case(name: str) -> str:
+    return "".join(part.capitalize() for part in name.lower().split("_"))
+
+
 def render_c_header(contract: dict[str, Any]) -> str:
-    """将 JSON 契约渲染为 C11/Zephyr 头文件字符串（含编译期 _Static_assert 与内联 CRC16）。"""
+    """渲染 C11/Zephyr 头文件（含版本兼容判定、编译期 _Static_assert 与 CRC16）。"""
     bus = contract["bus"]
+    major, minor, patch, min_compat = _parse_compat(contract)
+    wire_hash = compute_wire_hash(contract)
     lines = [
         "/* AUTO-GENERATED by tools/gen_protocol.py from docs/contracts/protocol.json. DO NOT EDIT. */",
         "/* 自动生成文件：由 docs/contracts/protocol.json 编译生成，严禁手改 */",
@@ -64,10 +123,33 @@ def render_c_header(contract: dict[str, Any]) -> str:
         "",
         f"#define OMNI_CAN_MTU_BYTES {bus['mtu_bytes']}U",
         f"#define OMNI_WATCHDOG_TIMEOUT_MS {bus['watchdog_timeout_ms']}U",
+        f"#define OMNI_PROTO_MAJOR {major}U",
+        f"#define OMNI_PROTO_MINOR {minor}U",
+        f"#define OMNI_PROTO_PATCH {patch}U",
+        f"#define OMNI_PROTO_MIN_COMPAT_MINOR {min_compat}U",
+        f"#define OMNI_PROTO_WIRE_HASH 0x{wire_hash:08X}U",
+        "",
+        "/* 双向语义化版本区间 + 同次版本 wire_hash 硬校验 */",
+        "static inline bool omni_proto_version_compatible(",
+        "    uint8_t peer_major,",
+        "    uint8_t peer_minor,",
+        "    uint8_t peer_min_compat_minor,",
+        "    uint32_t peer_wire_hash)",
+        "{",
+        "    if (peer_major != OMNI_PROTO_MAJOR) {",
+        "        return false;",
+        "    }",
+        "    if (peer_minor < OMNI_PROTO_MIN_COMPAT_MINOR || OMNI_PROTO_MINOR < peer_min_compat_minor) {",
+        "        return false;",
+        "    }",
+        "    if (peer_minor == OMNI_PROTO_MINOR && peer_wire_hash != OMNI_PROTO_WIRE_HASH) {",
+        "        return false;",
+        "    }",
+        "    return true;",
+        "}",
         "",
     ]
 
-    # 1. 生成枚举定义（状态机、执行模式、管理消息类型等）
     lines.append("/* ---- 协议枚举定义 ---- */")
     for enum_name, values in contract["enums"].items():
         lines.append(f"enum omni_{enum_name} {{")
@@ -76,48 +158,43 @@ def render_c_header(contract: dict[str, Any]) -> str:
         lines.append("};")
         lines.append("")
 
-    # 2. 生成位图宏定义（例如 Safety Veto 各故障比特位）
-    lines.append("/* ---- 安全否决与故障位图 ---- */")
+    lines.append("/* ---- 安全否决、能力与事件位图 ---- */")
     for mask_name, bits in contract["bitmasks"].items():
         prefix = mask_name.upper().replace("_BITS", "")
         for k, bit in bits.items():
             lines.append(f"#define OMNI_{prefix}_{k} (1U << {bit}U)")
         lines.append("")
 
-    # 3. 生成标准 11 位 CAN ID 宏常量
     lines.append("/* ---- CAN-FD 标准帧 ID ---- */")
     for frame in contract["frames"]:
-        fname = frame["name"]
-        lines.append(f"#define OMNI_CAN_ID_{fname} {frame['can_id']}U")
+        lines.append(f"#define OMNI_CAN_ID_{frame['name']} {frame['can_id']}U")
     lines.append("")
 
-    # 4. 生成紧凑内存布局结构体（packed + 编译期总长度与 MTU<=64B 静态断言）
     lines.append("/* ---- 紧凑二进制报文结构体（禁止直接强转未对齐缓冲，请用 memcpy 拷贝读取） ---- */")
     for frame in contract["frames"]:
         fname = frame["name"]
         struct_name = f"omni_{fname.lower()}_t"
         lines.append(f"/* {frame['description']} ({frame['direction']}) */")
-        lines.append(f"typedef struct __attribute__((packed)) {{")
+        lines.append("typedef struct __attribute__((packed)) {")
         total_bytes = 0
         for field in frame["fields"]:
-            c_type, _, size, arr_len = parse_field_type(field["type"])
-            total_bytes += size
-            if arr_len is not None:
-                lines.append(f"    {c_type} {field['name']}[{arr_len}]; /* {field['desc']} */")
+            ft = parse_field_type(field["type"])
+            total_bytes += ft.total_bytes
+            if ft.array_len is not None:
+                lines.append(f"    {ft.c_type} {field['name']}[{ft.array_len}]; /* {field['desc']} */")
             else:
-                lines.append(f"    {c_type} {field['name']}; /* {field['desc']} */")
+                lines.append(f"    {ft.c_type} {field['name']}; /* {field['desc']} */")
         lines.append(f"}} {struct_name};")
         lines.append(
             f"_Static_assert(sizeof({struct_name}) == {total_bytes}U, "
-            f"\"{struct_name} size mismatch\");"
+            f'"{struct_name} size mismatch");'
         )
         lines.append(
             f"_Static_assert(sizeof({struct_name}) <= OMNI_CAN_MTU_BYTES, "
-            f"\"{struct_name} exceeds CAN-FD MTU\");"
+            f'"{struct_name} exceeds CAN-FD MTU");'
         )
         lines.append("")
 
-    # 5. 生成端到端完整性校验函数（CRC-16/CCITT-FALSE：初值 0xFFFF，多项式 0x1021）
     lines.extend(
         [
             "/* 软件端到端 CRC-16/CCITT-FALSE 校验（防队列截断、内存踩踏与双端契约错配） */",
@@ -145,8 +222,11 @@ def render_c_header(contract: dict[str, Any]) -> str:
 
 
 def render_python_codec(contract: dict[str, Any]) -> str:
-    """将 JSON 契约渲染为纯标准库 Python 编解码模块（dataclass + IntEnum + struct.pack/unpack）。"""
+    """渲染纯标准库 Python 编解码模块（支持标量、bytes[N] 与 int16[N] 整数数组）。"""
     bus = contract["bus"]
+    major, minor, patch, min_compat = _parse_compat(contract)
+    wire_hash = compute_wire_hash(contract)
+    version = str(contract.get("version", f"{major}.{minor}.{patch}"))
     lines = [
         '"""AUTO-GENERATED by tools/gen_protocol.py from docs/contracts/protocol.json. DO NOT EDIT."""',
         "",
@@ -158,10 +238,32 @@ def render_python_codec(contract: dict[str, Any]) -> str:
         "",
         f"CAN_MTU_BYTES = {bus['mtu_bytes']}",
         f"WATCHDOG_TIMEOUT_MS = {bus['watchdog_timeout_ms']}",
+        f"PROTO_VERSION = {version!r}",
+        f"PROTO_MAJOR = {major}",
+        f"PROTO_MINOR = {minor}",
+        f"PROTO_PATCH = {patch}",
+        f"PROTO_MIN_COMPAT_MINOR = {min_compat}",
+        f"PROTO_WIRE_HASH = 0x{wire_hash:08X}",
+        "",
+        "",
+        "def is_version_compatible(",
+        "    peer_major: int,",
+        "    peer_minor: int,",
+        "    peer_min_compat_minor: int,",
+        "    peer_wire_hash: int,",
+        ") -> bool:",
+        '    """双向语义化版本区间校验；同次版本号时强制 wire_hash 精确匹配."""',
+        "    if peer_major != PROTO_MAJOR:",
+        "        return False",
+        "    if peer_minor < PROTO_MIN_COMPAT_MINOR or PROTO_MINOR < peer_min_compat_minor:",
+        "        return False",
+        "    if peer_minor == PROTO_MINOR and (peer_wire_hash & 0xFFFFFFFF) != PROTO_WIRE_HASH:",
+        "        return False",
+        "    return True",
         "",
         "",
         "def crc16_ccitt(data: bytes) -> int:",
-        '    """Compute CRC-16/CCITT-FALSE（与 C 端 omni_crc16_ccitt 完全等价）."""',
+        '    """Compute CRC-16/CCITT-FALSE（与 C/C++ 端完全等价）."""',
         "    crc = 0xFFFF",
         "    for byte in data:",
         "        crc ^= byte << 8",
@@ -174,49 +276,111 @@ def render_python_codec(contract: dict[str, Any]) -> str:
         "",
     ]
 
-    # 1. 生成 IntEnum 枚举类
     for enum_name, values in contract["enums"].items():
-        cls_name = "".join(part.capitalize() for part in enum_name.split("_"))
+        cls_name = _camel_case(enum_name)
         lines.append("")
         lines.append(f"class {cls_name}(IntEnum):")
         for k, v in values.items():
             lines.append(f"    {k} = {v}")
 
-    # 2. 生成位图 IntEnum 类（例如 SafetyVeto）
     for mask_name, bits in contract["bitmasks"].items():
         base_name = mask_name.removesuffix("_bits")
-        cls_name = "".join(part.capitalize() for part in base_name.split("_"))
+        cls_name = _camel_case(base_name)
         lines.append("")
         lines.append(f"class {cls_name}(IntEnum):")
         for k, bit in bits.items():
             lines.append(f"    {k} = 1 << {bit}")
 
-    # 3. CAN ID 查表字典
     lines.append("")
     lines.append("CAN_IDS = {")
     for frame in contract["frames"]:
         lines.append(f"    '{frame['name']}': {frame['can_id']},")
     lines.append("}")
 
-    # 4. 为每帧生成 dataclass 与 pack/unpack 方法
     for frame in contract["frames"]:
         fname = frame["name"]
-        cls_name = "".join(part.capitalize() for part in fname.lower().split("_"))
-        fmt_parts = ["<"]  # 强制小端序，不插入任何结构对齐填充字节
-        field_defs = []
-        field_names = []
+        cls_name = _camel_case(fname)
+        fmt_parts = ["<"]
+        field_defs: list[str] = []
+        parsed_fields: list[tuple[str, ParsedFieldType]] = []
+
         for field in frame["fields"]:
-            _, fmt, _, arr_len = parse_field_type(field["type"])
-            fmt_parts.append(fmt)
-            py_type = "bytes" if arr_len is not None else "int"
-            default_val = f"b'\\x00' * {arr_len}" if arr_len is not None else "0"
-            field_defs.append(f"    {field['name']}: {py_type} = {default_val}")
-            field_names.append(field["name"])
+            ft = parse_field_type(field["type"])
+            fmt_parts.append(ft.struct_fmt)
+            parsed_fields.append((field["name"], ft))
+            if ft.kind == "bytes":
+                assert ft.array_len is not None
+                field_defs.append(f"    {field['name']}: bytes = b'\\x00' * {ft.array_len}")
+            elif ft.kind == "int_array":
+                assert ft.array_len is not None
+                field_defs.append(f"    {field['name']}: tuple[int, ...] = (0,) * {ft.array_len}")
+            else:
+                field_defs.append(f"    {field['name']}: int = 0")
 
         struct_fmt = "".join(fmt_parts)
         frame_size = struct.calcsize(struct_fmt)
         if frame_size > bus["mtu_bytes"]:
             raise ValueError(f"Frame {fname} size {frame_size} exceeds MTU {bus['mtu_bytes']}")
+
+        has_int_array = any(ft.kind == "int_array" for _, ft in parsed_fields[:-1])
+        pack_lines: list[str] = ['        """打包为定长二进制字节串，并自动计算追加末尾 2B CRC16."""']
+        if has_int_array:
+            pack_lines.append("        body_values: list[int | bytes] = []")
+            for name, ft in parsed_fields[:-1]:
+                if ft.kind == "int_array":
+                    assert ft.array_len is not None
+                    pack_lines.append(f"        if len(self.{name}) != {ft.array_len}:")
+                    pack_lines.append(
+                        f"            raise ValueError(f'{name} length must be {ft.array_len}, got {{len(self.{name})}}')"
+                    )
+                    pack_lines.append(f"        body_values.extend(self.{name})")
+                else:
+                    pack_lines.append(f"        body_values.append(self.{name})")
+        else:
+            pack_lines.append("        body_values = [")
+            for name, _ in parsed_fields[:-1]:
+                pack_lines.append(f"            self.{name},")
+            pack_lines.append("        ]")
+
+        pack_lines.extend(
+            [
+                "        body_fmt = self.STRUCT_FMT[:-1]",
+                "        raw_body = struct.pack(body_fmt, *body_values)",
+                "        crc = crc16_ccitt(raw_body)",
+                "        self.crc16 = crc",
+                "        return raw_body + struct.pack('<H', crc)",
+            ]
+        )
+
+        unpack_lines = [
+            '        """截取有效帧长并校验 CRC16；因为 CAN-FD 物理层会补齐离散 DLC，允许 len(data) >= FRAME_SIZE."""',
+            "        if len(data) < cls.FRAME_SIZE:",
+            "            raise ValueError(f'Expected >= {cls.FRAME_SIZE} bytes, got {len(data)}')",
+            "        sliced = data[: cls.FRAME_SIZE]",
+            "        values = struct.unpack(cls.STRUCT_FMT, sliced)",
+            "        expected_crc = crc16_ccitt(sliced[:-2])",
+            "        if values[-1] != expected_crc:",
+            "            raise ValueError(",
+            "                f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'",
+            "            )",
+        ]
+        if any(ft.kind == "int_array" for _, ft in parsed_fields):
+            idx = 0
+            ctor_args: list[str] = []
+            for name, ft in parsed_fields:
+                if ft.kind == "int_array":
+                    assert ft.array_len is not None
+                    ctor_args.append(f"{name}=values[{idx}:{idx + ft.array_len}]")
+                    idx += ft.array_len
+                else:
+                    ctor_args.append(f"{name}=values[{idx}]")
+                    idx += 1
+            unpack_lines.append("        return cls(")
+            for arg in ctor_args:
+                unpack_lines.append(f"            {arg},")
+            unpack_lines.append("        )")
+        else:
+            unpack_lines.append("        return cls(*values)")
 
         lines.extend(
             [
@@ -233,29 +397,11 @@ def render_python_codec(contract: dict[str, Any]) -> str:
                 *field_defs,
                 "",
                 "    def pack(self) -> bytes:",
-                '        """打包为定长二进制字节串，并自动计算追加末尾 2B CRC16."""',
-                "        body_values = [",
-                *[f"            self.{name}," for name in field_names[:-1]],
-                "        ]",
-                "        body_fmt = self.STRUCT_FMT[:-1]",
-                "        raw_body = struct.pack(body_fmt, *body_values)",
-                "        crc = crc16_ccitt(raw_body)",
-                "        self.crc16 = crc",
-                "        return raw_body + struct.pack('<H', crc)",
+                *pack_lines,
                 "",
                 "    @classmethod",
                 f"    def unpack(cls, data: bytes) -> {cls_name}:",
-                '        """截取有效帧长并校验 CRC16；因为 CAN-FD 物理层会补齐离散 DLC，允许 len(data) >= FRAME_SIZE."""',
-                "        if len(data) < cls.FRAME_SIZE:",
-                "            raise ValueError(f'Expected >= {cls.FRAME_SIZE} bytes, got {len(data)}')",
-                "        sliced = data[: cls.FRAME_SIZE]",
-                "        values = struct.unpack(cls.STRUCT_FMT, sliced)",
-                "        expected_crc = crc16_ccitt(sliced[:-2])",
-                "        if values[-1] != expected_crc:",
-                "            raise ValueError(",
-                "                f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'",
-                "            )",
-                "        return cls(*values)",
+                *unpack_lines,
             ]
         )
 
@@ -263,21 +409,274 @@ def render_python_codec(contract: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    """读取唯一契约 JSON，并强制使用 LF 换行符覆写双端生成产物。"""
+def render_cpp_header(contract: dict[str, Any]) -> str:
+    """渲染零堆分配 C++20 头文件（std::array + std::span + std::optional，无动态分配）。"""
+    bus = contract["bus"]
+    major, minor, patch, min_compat = _parse_compat(contract)
+    wire_hash = compute_wire_hash(contract)
+    lines = [
+        "// AUTO-GENERATED by tools/gen_protocol.py from docs/contracts/protocol.json. DO NOT EDIT.",
+        "#ifndef OMNI_PROTO_V2_HPP_",
+        "#define OMNI_PROTO_V2_HPP_",
+        "",
+        "#include <array>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <cstring>",
+        "#include <optional>",
+        "#include <span>",
+        "",
+        "namespace omni::proto {",
+        "",
+        f"inline constexpr std::size_t CAN_MTU_BYTES = {bus['mtu_bytes']}U;",
+        f"inline constexpr std::uint32_t WATCHDOG_TIMEOUT_MS = {bus['watchdog_timeout_ms']}U;",
+        f"inline constexpr std::uint8_t PROTO_MAJOR = {major}U;",
+        f"inline constexpr std::uint8_t PROTO_MINOR = {minor}U;",
+        f"inline constexpr std::uint8_t PROTO_PATCH = {patch}U;",
+        f"inline constexpr std::uint8_t PROTO_MIN_COMPAT_MINOR = {min_compat}U;",
+        f"inline constexpr std::uint32_t PROTO_WIRE_HASH = 0x{wire_hash:08X}U;",
+        "",
+        "constexpr bool is_version_compatible(",
+        "    std::uint8_t peer_major,",
+        "    std::uint8_t peer_minor,",
+        "    std::uint8_t peer_min_compat_minor,",
+        "    std::uint32_t peer_wire_hash) noexcept {",
+        "    if (peer_major != PROTO_MAJOR) {",
+        "        return false;",
+        "    }",
+        "    if (peer_minor < PROTO_MIN_COMPAT_MINOR || PROTO_MINOR < peer_min_compat_minor) {",
+        "        return false;",
+        "    }",
+        "    if (peer_minor == PROTO_MINOR && peer_wire_hash != PROTO_WIRE_HASH) {",
+        "        return false;",
+        "    }",
+        "    return true;",
+        "}",
+        "",
+        "constexpr std::uint16_t crc16_ccitt(std::span<const std::uint8_t> data) noexcept {",
+        "    std::uint16_t crc = 0xFFFFU;",
+        "    for (const std::uint8_t byte : data) {",
+        "        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(byte) << 8U));",
+        "        for (std::uint8_t bit = 0; bit < 8U; ++bit) {",
+        "            if ((crc & 0x8000U) != 0U) {",
+        "                crc = static_cast<std::uint16_t>((crc << 1U) ^ 0x1021U);",
+        "            } else {",
+        "                crc = static_cast<std::uint16_t>(crc << 1U);",
+        "            }",
+        "        }",
+        "    }",
+        "    return crc;",
+        "}",
+        "",
+    ]
+
+    for enum_name, values in contract["enums"].items():
+        cls_name = _camel_case(enum_name)
+        lines.append(f"enum class {cls_name} : std::uint8_t {{")
+        for k, v in values.items():
+            lines.append(f"    {k} = {v},")
+        lines.append("};")
+        lines.append("")
+
+    for mask_name, bits in contract["bitmasks"].items():
+        ns_name = _camel_case(mask_name.removesuffix("_bits"))
+        lines.append(f"namespace {ns_name} {{")
+        for k, bit in bits.items():
+            lines.append(f"inline constexpr std::uint32_t {k} = (1U << {bit}U);")
+        lines.append(f"}} // namespace {ns_name}")
+        lines.append("")
+
+    for frame in contract["frames"]:
+        fname = frame["name"]
+        cls_name = _camel_case(fname)
+        parsed_fields = [(f["name"], parse_field_type(f["type"])) for f in frame["fields"]]
+        frame_size = sum(ft.total_bytes for _, ft in parsed_fields)
+
+        lines.append(f"struct {cls_name} {{")
+        lines.append(f"    static constexpr std::uint32_t CAN_ID = {frame['can_id']}U;")
+        lines.append(f"    static constexpr std::size_t FRAME_SIZE = {frame_size}U;")
+        lines.append("    static_assert(FRAME_SIZE <= CAN_MTU_BYTES, \"Frame exceeds CAN-FD MTU\");")
+        lines.append("")
+        for name, ft in parsed_fields:
+            if ft.array_len is not None:
+                lines.append(f"    std::array<std::{ft.c_type}, {ft.array_len}> {name}{{}};")
+            else:
+                lines.append(f"    std::{ft.c_type} {name}{{}};")
+
+        lines.append("")
+        lines.append("    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {")
+        lines.append("        std::size_t off = 0;")
+        for name, ft in parsed_fields[:-1]:
+            lines.append(f"        std::memcpy(out.data() + off, &{name}, {ft.total_bytes}U);")
+            lines.append(f"        off += {ft.total_bytes}U;")
+        lines.append("        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));")
+        lines.append("        std::memcpy(out.data() + off, &crc16, 2U);")
+        lines.append("    }")
+        lines.append("")
+        lines.append(f"    static std::optional<{cls_name}> unpack(std::span<const std::uint8_t> data) noexcept {{")
+        lines.append("        if (data.size() < FRAME_SIZE) {")
+        lines.append("            return std::nullopt;")
+        lines.append("        }")
+        lines.append("        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));")
+        lines.append("        std::uint16_t wire_crc = 0;")
+        lines.append("        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);")
+        lines.append("        if (wire_crc != expected) {")
+        lines.append("            return std::nullopt;")
+        lines.append("        }")
+        lines.append(f"        {cls_name} out{{}};")
+        lines.append("        std::size_t off = 0;")
+        for name, ft in parsed_fields:
+            lines.append(f"        std::memcpy(&out.{name}, data.data() + off, {ft.total_bytes}U);")
+            lines.append(f"        off += {ft.total_bytes}U;")
+        lines.append("        return out;")
+        lines.append("    }")
+        lines.append("};")
+        lines.append("")
+
+    lines.append("} // namespace omni::proto")
+    lines.append("")
+    lines.append("#endif // OMNI_PROTO_V2_HPP_")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _dbc_enum_map(contract: dict[str, Any]) -> dict[str, dict[str, int]]:
+    enums = contract["enums"]
+    mapping: dict[str, dict[str, int]] = {}
+    if "fsm_state" in enums:
+        mapping["req_state"] = enums["fsm_state"]
+        mapping["fsm_state"] = enums["fsm_state"]
+        mapping["pwr_state"] = enums["fsm_state"]
+    if "exec_mode" in enums:
+        mapping["exec_mode"] = enums["exec_mode"]
+    if "embodiment_type" in enums:
+        mapping["embodiment_id"] = enums["embodiment_type"]
+    if "ctrl_space" in enums:
+        mapping["ctrl_space"] = enums["ctrl_space"]
+    if "mgmt_msg_type" in enums:
+        mapping["msg_type"] = enums["mgmt_msg_type"]
+    return mapping
+
+
+def render_dbc(contract: dict[str, Any]) -> str:
+    """渲染供 CANoe/SavvyCAN/Foxglove 直接导入的 Vector DBC 描述文件（小端序 Intel）。"""
+    version = str(contract.get("version", "0.2.0"))
+    enum_lookup = _dbc_enum_map(contract)
+    lines = [
+        f'VERSION "{version}"',
+        "",
+        "NS_ :",
+        "",
+        "BS_:",
+        "",
+        "BU_: A_CORE M_CORE",
+        "",
+    ]
+
+    val_lines: list[str] = []
+    cm_lines: list[str] = []
+
+    for frame in contract["frames"]:
+        fname = frame["name"]
+        can_id_dec = int(frame["can_id"], 16) if isinstance(frame["can_id"], str) else int(frame["can_id"])
+        sender = "A_CORE" if frame["direction"] == "A_TO_M" else "M_CORE"
+        receiver = "M_CORE" if sender == "A_CORE" else "A_CORE"
+        parsed_fields = [(f["name"], parse_field_type(f["type"])) for f in frame["fields"]]
+        frame_bytes = sum(ft.total_bytes for _, ft in parsed_fields)
+
+        lines.append(f"BO_ {can_id_dec} {fname}: {frame_bytes} {sender}")
+        bit_offset = 0
+        for name, ft in parsed_fields:
+            if ft.kind == "scalar":
+                bits = ft.total_bytes * 8
+                sign_char = "-" if ft.signed else "+"
+                min_v = -(1 << (bits - 1)) if ft.signed else 0
+                max_v = (1 << (bits - 1)) - 1 if ft.signed else (1 << bits) - 1
+                lines.append(
+                    f' SG_ {name} : {bit_offset}|{bits}@1{sign_char} (1,0) [{min_v}|{max_v}] "" {receiver}'
+                )
+                if name in enum_lookup:
+                    pairs = " ".join(f'{val} "{label}"' for label, val in enum_lookup[name].items())
+                    val_lines.append(f"VAL_ {can_id_dec} {name} {pairs} ;")
+                bit_offset += bits
+            elif ft.kind == "int_array":
+                assert ft.array_len is not None
+                bits = ft.elem_bytes * 8
+                sign_char = "-" if ft.signed else "+"
+                min_v = -(1 << (bits - 1)) if ft.signed else 0
+                max_v = (1 << (bits - 1)) - 1 if ft.signed else (1 << bits) - 1
+                for idx in range(ft.array_len):
+                    sig_name = f"{name}_{idx}"
+                    lines.append(
+                        f' SG_ {sig_name} : {bit_offset}|{bits}@1{sign_char} (1,0) [{min_v}|{max_v}] "" {receiver}'
+                    )
+                    bit_offset += bits
+            elif ft.kind == "bytes":
+                # DBC 单信号位宽上限为 64 bit；将长字节块切分为 8B 无符号槽位保证工具链兼容
+                remaining_bytes = ft.total_bytes
+                chunk_idx = 0
+                while remaining_bytes > 0:
+                    chunk_bytes = min(8, remaining_bytes)
+                    bits = chunk_bytes * 8
+                    sig_name = f"{name}_u64_{chunk_idx}"
+                    lines.append(
+                        f' SG_ {sig_name} : {bit_offset}|{bits}@1+ (1,0) [0|0] "" {receiver}'
+                    )
+                    bit_offset += bits
+                    remaining_bytes -= chunk_bytes
+                    chunk_idx += 1
+
+        desc = str(frame.get("description", "")).replace('"', "'")
+        cm_lines.append(f'CM_ BO_ {can_id_dec} "{desc}";')
+        lines.append("")
+
+    if cm_lines:
+        lines.extend(cm_lines)
+        lines.append("")
+    if val_lines:
+        lines.extend(val_lines)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="从 protocol.json 生成 C11/C++20/Python/DBC 四端契约")
+    parser.add_argument("--emit-dbc", nargs="?", const=str(DBC_OUT_PATH), default=None, help="仅导出 .dbc 到指定路径")
+    parser.add_argument("--check", action="store_true", help="只读检查四端生成产物是否与 protocol.json 同步")
+    args = parser.parse_args(argv)
+
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-    C_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PY_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if args.emit_dbc is not None:
+        out_path = Path(args.emit_dbc)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(render_dbc(contract), encoding="utf-8", newline="\n")
+        print(f"Generated {out_path}")
+        return 0
 
-    c_header = render_c_header(contract)
-    py_codec = render_python_codec(contract)
+    targets: list[tuple[Path, str]] = [
+        (C_OUT_PATH, render_c_header(contract)),
+        (PY_OUT_PATH, render_python_codec(contract)),
+        (CPP_OUT_PATH, render_cpp_header(contract)),
+        (DBC_OUT_PATH, render_dbc(contract)),
+    ]
 
-    # 显式指定 newline="\n"，确保 Windows 下生成的 C/Python 文件与 Linux 换行一致
-    C_OUT_PATH.write_text(c_header, encoding="utf-8", newline="\n")
-    PY_OUT_PATH.write_text(py_codec, encoding="utf-8", newline="\n")
-    print(f"Generated {C_OUT_PATH.relative_to(ROOT)}")
-    print(f"Generated {PY_OUT_PATH.relative_to(ROOT)}")
+    if args.check:
+        stale: list[str] = []
+        for path, expected in targets:
+            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
+                stale.append(str(path.relative_to(ROOT)))
+        if stale:
+            print(f"OUT OF SYNC: {', '.join(stale)}")
+            return 1
+        print("All 4 protocol artifacts are in sync.")
+        return 0
+
+    for path, content in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+        print(f"Generated {path.relative_to(ROOT)}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

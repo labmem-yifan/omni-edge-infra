@@ -27,24 +27,25 @@ FORBIDDEN_RT_GATEWAY_MODULES = {
 
 
 def check_protocol_sync(root: Path) -> tuple[bool, str]:
-    """只读校验生成产物与 protocol.json 一致，避免未重新生成即提交导致双端契约漂移。"""
+    """只读校验 C11 / Python / C++20 / DBC 四端生成产物与 protocol.json 一致。"""
     contract_path = root / "docs" / "contracts" / "protocol.json"
-    c_out_path = root / "firmware-zephyr" / "include" / "omni_proto.h"
-    py_out_path = root / "edge-ros2" / "omni_gateway" / "proto.py"
+    targets = [
+        ("C11 头文件", root / "firmware-zephyr" / "include" / "omni_proto.h", gen_protocol.render_c_header),
+        ("Python 编解码器", root / "edge-ros2" / "omni_gateway" / "proto.py", gen_protocol.render_python_codec),
+        ("C++20 头文件", root / "edge-ros2" / "cpp_gateway" / "include" / "omni_proto_v2.hpp", gen_protocol.render_cpp_header),
+        ("Vector DBC", root / "docs" / "contracts" / "omni_proto.dbc", gen_protocol.render_dbc),
+    ]
 
-    for required in (contract_path, c_out_path, py_out_path):
-        if not required.is_file():
-            return False, f"缺少契约或生成文件: {required.relative_to(root)}"
-
+    if not contract_path.is_file():
+        return False, f"缺少契约文件: {contract_path.relative_to(root)}"
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
-    expected_h = gen_protocol.render_c_header(contract)
-    expected_py = gen_protocol.render_python_codec(contract)
 
-    if c_out_path.read_text(encoding="utf-8") != expected_h:
-        return False, "firmware-zephyr/include/omni_proto.h 与 protocol.json 不同步，请先运行 gen_protocol.py"
-    if py_out_path.read_text(encoding="utf-8") != expected_py:
-        return False, "edge-ros2/omni_gateway/proto.py 与 protocol.json 不同步，请先运行 gen_protocol.py"
-    return True, "C/Python 双端产物与 protocol.json 逐字同步"
+    for label, out_path, renderer in targets:
+        if not out_path.is_file():
+            return False, f"缺少生成文件 ({label}): {out_path.relative_to(root)}"
+        if out_path.read_text(encoding="utf-8") != renderer(contract):
+            return False, f"{out_path.relative_to(root)} ({label}) 与 protocol.json 不同步，请先运行 gen_protocol.py"
+    return True, "C11/Python/C++20/DBC 四端产物与 protocol.json 逐字同步"
 
 
 def check_shell_lf(root: Path) -> tuple[bool, str]:

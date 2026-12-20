@@ -8,10 +8,32 @@ from enum import IntEnum
 
 CAN_MTU_BYTES = 64
 WATCHDOG_TIMEOUT_MS = 200
+PROTO_VERSION = '0.2.0'
+PROTO_MAJOR = 0
+PROTO_MINOR = 2
+PROTO_PATCH = 0
+PROTO_MIN_COMPAT_MINOR = 1
+PROTO_WIRE_HASH = 0x12D43D97
+
+
+def is_version_compatible(
+    peer_major: int,
+    peer_minor: int,
+    peer_min_compat_minor: int,
+    peer_wire_hash: int,
+) -> bool:
+    """双向语义化版本区间校验；同次版本号时强制 wire_hash 精确匹配."""
+    if peer_major != PROTO_MAJOR:
+        return False
+    if peer_minor < PROTO_MIN_COMPAT_MINOR or PROTO_MINOR < peer_min_compat_minor:
+        return False
+    if peer_minor == PROTO_MINOR and (peer_wire_hash & 0xFFFFFFFF) != PROTO_WIRE_HASH:
+        return False
+    return True
 
 
 def crc16_ccitt(data: bytes) -> int:
-    """Compute CRC-16/CCITT-FALSE（与 C 端 omni_crc16_ccitt 完全等价）."""
+    """Compute CRC-16/CCITT-FALSE（与 C/C++ 端完全等价）."""
     crc = 0xFFFF
     for byte in data:
         crc ^= byte << 8
@@ -45,9 +67,26 @@ class MgmtMsgType(IntEnum):
     TIME_SYNC = 4
     CAPABILITY_QUERY = 5
     CAPABILITY_REPORT = 6
+    MANIFEST_HANDSHAKE_REQ = 7
+    MANIFEST_HANDSHAKE_RSP = 8
     OTA_BEGIN = 16
     OTA_CHUNK = 17
     OTA_COMMIT = 18
+
+class EmbodimentType(IntEnum):
+    UNKNOWN = 0
+    DIFF_CHASSIS_2DOF = 1
+    TENDON_TENTACLE_3DOF = 2
+    TENDON_TENTACLE_4DOF = 3
+    ARM_6DOF = 4
+    HAND_16DOF = 5
+
+class CtrlSpace(IntEnum):
+    NONE = 0
+    VEL_2DOF = 1
+    POSITION_TICKS = 2
+    TENDON_DELTA_01MM = 3
+    TORQUE_MN = 4
 
 class SafetyVeto(IntEnum):
     HEARTBEAT_TIMEOUT = 1 << 0
@@ -56,12 +95,24 @@ class SafetyVeto(IntEnum):
     TIPOVER = 1 << 3
     ESTOP_HW = 1 << 4
     CRC_ERROR_BURST = 1 << 5
+    TENDON_OVERLOAD = 1 << 6
+    SERVO_OVERTEMP = 1 << 7
+    VERSION_MISMATCH = 1 << 8
+    DOF_MISMATCH = 1 << 9
 
 class Capability(IntEnum):
     CHASSIS_DIFF = 1 << 0
     IMU_6DOF = 1 << 1
     POWER_INA260 = 1 << 2
     ARM_EXTENSION = 1 << 3
+    TACTILE_FSR = 1 << 4
+    TENDON_TENTACLE = 1 << 5
+
+class EventFlag(IntEnum):
+    CONTACT_DETECTED = 1 << 0
+    TACTILE_ACTIVE = 1 << 1
+    IMU_VALID = 1 << 2
+    HANDSHAKE_OK = 1 << 3
 
 CAN_IDS = {
     'CMD_MOTION_HB': 0x101,
@@ -69,6 +120,9 @@ CAN_IDS = {
     'TLM_POWER_HEALTH': 0x202,
     'SYS_MGMT_REQ': 0x301,
     'SYS_MGMT_RSP': 0x302,
+    'CMD_ACTUATOR_VEC': 0x111,
+    'TLM_ACTUATOR_FAST': 0x211,
+    'TLM_SENSOR_SYNC': 0x212,
 }
 
 
@@ -315,3 +369,208 @@ class SysMgmtRsp:
                 f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'
             )
         return cls(*values)
+
+
+@dataclass
+class CmdActuatorVec:
+    """Universal N-DOF (up to 16) actuator command envelope + heartbeat (v0.2) (CAN ID 0x111, 48B)."""
+
+    CAN_ID = 0x111
+    STRUCT_FMT = '<HIBBBBBB16hHH'
+    FRAME_SIZE = 48
+
+    seq_id: int = 0
+    a_ts_ms: int = 0
+    embodiment_id: int = 0
+    ctrl_space: int = 0
+    dof_count: int = 0
+    req_state: int = 0
+    exec_mode: int = 0
+    flags: int = 0
+    cmd_vec: tuple[int, ...] = (0,) * 16
+    chunk_id: int = 0
+    crc16: int = 0
+
+    def pack(self) -> bytes:
+        """打包为定长二进制字节串，并自动计算追加末尾 2B CRC16."""
+        body_values: list[int | bytes] = []
+        body_values.append(self.seq_id)
+        body_values.append(self.a_ts_ms)
+        body_values.append(self.embodiment_id)
+        body_values.append(self.ctrl_space)
+        body_values.append(self.dof_count)
+        body_values.append(self.req_state)
+        body_values.append(self.exec_mode)
+        body_values.append(self.flags)
+        if len(self.cmd_vec) != 16:
+            raise ValueError(f'cmd_vec length must be 16, got {len(self.cmd_vec)}')
+        body_values.extend(self.cmd_vec)
+        body_values.append(self.chunk_id)
+        body_fmt = self.STRUCT_FMT[:-1]
+        raw_body = struct.pack(body_fmt, *body_values)
+        crc = crc16_ccitt(raw_body)
+        self.crc16 = crc
+        return raw_body + struct.pack('<H', crc)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> CmdActuatorVec:
+        """截取有效帧长并校验 CRC16；因为 CAN-FD 物理层会补齐离散 DLC，允许 len(data) >= FRAME_SIZE."""
+        if len(data) < cls.FRAME_SIZE:
+            raise ValueError(f'Expected >= {cls.FRAME_SIZE} bytes, got {len(data)}')
+        sliced = data[: cls.FRAME_SIZE]
+        values = struct.unpack(cls.STRUCT_FMT, sliced)
+        expected_crc = crc16_ccitt(sliced[:-2])
+        if values[-1] != expected_crc:
+            raise ValueError(
+                f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'
+            )
+        return cls(
+            seq_id=values[0],
+            a_ts_ms=values[1],
+            embodiment_id=values[2],
+            ctrl_space=values[3],
+            dof_count=values[4],
+            req_state=values[5],
+            exec_mode=values[6],
+            flags=values[7],
+            cmd_vec=values[8:24],
+            chunk_id=values[24],
+            crc16=values[25],
+        )
+
+
+@dataclass
+class TlmActuatorFast:
+    """Universal N-DOF fast actuator telemetry + safety veto/event flags (v0.2) (CAN ID 0x211, 50B)."""
+
+    CAN_ID = 0x211
+    STRUCT_FMT = '<HIHBBBBH16hHH'
+    FRAME_SIZE = 50
+
+    seq_id: int = 0
+    m_ts_ms: int = 0
+    echo_cmd_seq: int = 0
+    embodiment_id: int = 0
+    dof_count: int = 0
+    fsm_state: int = 0
+    event_flags: int = 0
+    fault_bits: int = 0
+    pos_vec: tuple[int, ...] = (0,) * 16
+    max_load_pm: int = 0
+    crc16: int = 0
+
+    def pack(self) -> bytes:
+        """打包为定长二进制字节串，并自动计算追加末尾 2B CRC16."""
+        body_values: list[int | bytes] = []
+        body_values.append(self.seq_id)
+        body_values.append(self.m_ts_ms)
+        body_values.append(self.echo_cmd_seq)
+        body_values.append(self.embodiment_id)
+        body_values.append(self.dof_count)
+        body_values.append(self.fsm_state)
+        body_values.append(self.event_flags)
+        body_values.append(self.fault_bits)
+        if len(self.pos_vec) != 16:
+            raise ValueError(f'pos_vec length must be 16, got {len(self.pos_vec)}')
+        body_values.extend(self.pos_vec)
+        body_values.append(self.max_load_pm)
+        body_fmt = self.STRUCT_FMT[:-1]
+        raw_body = struct.pack(body_fmt, *body_values)
+        crc = crc16_ccitt(raw_body)
+        self.crc16 = crc
+        return raw_body + struct.pack('<H', crc)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> TlmActuatorFast:
+        """截取有效帧长并校验 CRC16；因为 CAN-FD 物理层会补齐离散 DLC，允许 len(data) >= FRAME_SIZE."""
+        if len(data) < cls.FRAME_SIZE:
+            raise ValueError(f'Expected >= {cls.FRAME_SIZE} bytes, got {len(data)}')
+        sliced = data[: cls.FRAME_SIZE]
+        values = struct.unpack(cls.STRUCT_FMT, sliced)
+        expected_crc = crc16_ccitt(sliced[:-2])
+        if values[-1] != expected_crc:
+            raise ValueError(
+                f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'
+            )
+        return cls(
+            seq_id=values[0],
+            m_ts_ms=values[1],
+            echo_cmd_seq=values[2],
+            embodiment_id=values[3],
+            dof_count=values[4],
+            fsm_state=values[5],
+            event_flags=values[6],
+            fault_bits=values[7],
+            pos_vec=values[8:24],
+            max_load_pm=values[24],
+            crc16=values[25],
+        )
+
+
+@dataclass
+class TlmSensorSync:
+    """Synchronized tactile FSR, tip IMU, and power/thermal telemetry (v0.2) (CAN ID 0x212, 44B)."""
+
+    CAN_ID = 0x212
+    STRUCT_FMT = '<HI8H3h3hHHhHH'
+    FRAME_SIZE = 44
+
+    seq_id: int = 0
+    m_ts_ms: int = 0
+    tactile_mv: tuple[int, ...] = (0,) * 8
+    imu_accel_mg: tuple[int, ...] = (0,) * 3
+    imu_gyro_mdps: tuple[int, ...] = (0,) * 3
+    bus_mv: int = 0
+    total_curr_ma: int = 0
+    max_temp_dc: int = 0
+    sensor_mask: int = 0
+    crc16: int = 0
+
+    def pack(self) -> bytes:
+        """打包为定长二进制字节串，并自动计算追加末尾 2B CRC16."""
+        body_values: list[int | bytes] = []
+        body_values.append(self.seq_id)
+        body_values.append(self.m_ts_ms)
+        if len(self.tactile_mv) != 8:
+            raise ValueError(f'tactile_mv length must be 8, got {len(self.tactile_mv)}')
+        body_values.extend(self.tactile_mv)
+        if len(self.imu_accel_mg) != 3:
+            raise ValueError(f'imu_accel_mg length must be 3, got {len(self.imu_accel_mg)}')
+        body_values.extend(self.imu_accel_mg)
+        if len(self.imu_gyro_mdps) != 3:
+            raise ValueError(f'imu_gyro_mdps length must be 3, got {len(self.imu_gyro_mdps)}')
+        body_values.extend(self.imu_gyro_mdps)
+        body_values.append(self.bus_mv)
+        body_values.append(self.total_curr_ma)
+        body_values.append(self.max_temp_dc)
+        body_values.append(self.sensor_mask)
+        body_fmt = self.STRUCT_FMT[:-1]
+        raw_body = struct.pack(body_fmt, *body_values)
+        crc = crc16_ccitt(raw_body)
+        self.crc16 = crc
+        return raw_body + struct.pack('<H', crc)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> TlmSensorSync:
+        """截取有效帧长并校验 CRC16；因为 CAN-FD 物理层会补齐离散 DLC，允许 len(data) >= FRAME_SIZE."""
+        if len(data) < cls.FRAME_SIZE:
+            raise ValueError(f'Expected >= {cls.FRAME_SIZE} bytes, got {len(data)}')
+        sliced = data[: cls.FRAME_SIZE]
+        values = struct.unpack(cls.STRUCT_FMT, sliced)
+        expected_crc = crc16_ccitt(sliced[:-2])
+        if values[-1] != expected_crc:
+            raise ValueError(
+                f'CRC mismatch: got 0x{values[-1]:04x}, expected 0x{expected_crc:04x}'
+            )
+        return cls(
+            seq_id=values[0],
+            m_ts_ms=values[1],
+            tactile_mv=values[2:10],
+            imu_accel_mg=values[10:13],
+            imu_gyro_mdps=values[13:16],
+            bus_mv=values[16],
+            total_curr_ma=values[17],
+            max_temp_dc=values[18],
+            sensor_mask=values[19],
+            crc16=values[20],
+        )

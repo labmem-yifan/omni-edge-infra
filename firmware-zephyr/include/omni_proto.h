@@ -9,6 +9,30 @@
 
 #define OMNI_CAN_MTU_BYTES 64U
 #define OMNI_WATCHDOG_TIMEOUT_MS 200U
+#define OMNI_PROTO_MAJOR 0U
+#define OMNI_PROTO_MINOR 2U
+#define OMNI_PROTO_PATCH 0U
+#define OMNI_PROTO_MIN_COMPAT_MINOR 1U
+#define OMNI_PROTO_WIRE_HASH 0x12D43D97U
+
+/* 双向语义化版本区间 + 同次版本 wire_hash 硬校验 */
+static inline bool omni_proto_version_compatible(
+    uint8_t peer_major,
+    uint8_t peer_minor,
+    uint8_t peer_min_compat_minor,
+    uint32_t peer_wire_hash)
+{
+    if (peer_major != OMNI_PROTO_MAJOR) {
+        return false;
+    }
+    if (peer_minor < OMNI_PROTO_MIN_COMPAT_MINOR || OMNI_PROTO_MINOR < peer_min_compat_minor) {
+        return false;
+    }
+    if (peer_minor == OMNI_PROTO_MINOR && peer_wire_hash != OMNI_PROTO_WIRE_HASH) {
+        return false;
+    }
+    return true;
+}
 
 /* ---- 协议枚举定义 ---- */
 enum omni_fsm_state {
@@ -35,23 +59,53 @@ enum omni_mgmt_msg_type {
     OMNI_MGMT_MSG_TYPE_TIME_SYNC = 4,
     OMNI_MGMT_MSG_TYPE_CAPABILITY_QUERY = 5,
     OMNI_MGMT_MSG_TYPE_CAPABILITY_REPORT = 6,
+    OMNI_MGMT_MSG_TYPE_MANIFEST_HANDSHAKE_REQ = 7,
+    OMNI_MGMT_MSG_TYPE_MANIFEST_HANDSHAKE_RSP = 8,
     OMNI_MGMT_MSG_TYPE_OTA_BEGIN = 16,
     OMNI_MGMT_MSG_TYPE_OTA_CHUNK = 17,
     OMNI_MGMT_MSG_TYPE_OTA_COMMIT = 18,
 };
 
-/* ---- 安全否决与故障位图 ---- */
+enum omni_embodiment_type {
+    OMNI_EMBODIMENT_TYPE_UNKNOWN = 0,
+    OMNI_EMBODIMENT_TYPE_DIFF_CHASSIS_2DOF = 1,
+    OMNI_EMBODIMENT_TYPE_TENDON_TENTACLE_3DOF = 2,
+    OMNI_EMBODIMENT_TYPE_TENDON_TENTACLE_4DOF = 3,
+    OMNI_EMBODIMENT_TYPE_ARM_6DOF = 4,
+    OMNI_EMBODIMENT_TYPE_HAND_16DOF = 5,
+};
+
+enum omni_ctrl_space {
+    OMNI_CTRL_SPACE_NONE = 0,
+    OMNI_CTRL_SPACE_VEL_2DOF = 1,
+    OMNI_CTRL_SPACE_POSITION_TICKS = 2,
+    OMNI_CTRL_SPACE_TENDON_DELTA_01MM = 3,
+    OMNI_CTRL_SPACE_TORQUE_MN = 4,
+};
+
+/* ---- 安全否决、能力与事件位图 ---- */
 #define OMNI_SAFETY_VETO_HEARTBEAT_TIMEOUT (1U << 0U)
 #define OMNI_SAFETY_VETO_OVERCURRENT (1U << 1U)
 #define OMNI_SAFETY_VETO_UNDERVOLTAGE (1U << 2U)
 #define OMNI_SAFETY_VETO_TIPOVER (1U << 3U)
 #define OMNI_SAFETY_VETO_ESTOP_HW (1U << 4U)
 #define OMNI_SAFETY_VETO_CRC_ERROR_BURST (1U << 5U)
+#define OMNI_SAFETY_VETO_TENDON_OVERLOAD (1U << 6U)
+#define OMNI_SAFETY_VETO_SERVO_OVERTEMP (1U << 7U)
+#define OMNI_SAFETY_VETO_VERSION_MISMATCH (1U << 8U)
+#define OMNI_SAFETY_VETO_DOF_MISMATCH (1U << 9U)
 
 #define OMNI_CAPABILITY_CHASSIS_DIFF (1U << 0U)
 #define OMNI_CAPABILITY_IMU_6DOF (1U << 1U)
 #define OMNI_CAPABILITY_POWER_INA260 (1U << 2U)
 #define OMNI_CAPABILITY_ARM_EXTENSION (1U << 3U)
+#define OMNI_CAPABILITY_TACTILE_FSR (1U << 4U)
+#define OMNI_CAPABILITY_TENDON_TENTACLE (1U << 5U)
+
+#define OMNI_EVENT_FLAG_CONTACT_DETECTED (1U << 0U)
+#define OMNI_EVENT_FLAG_TACTILE_ACTIVE (1U << 1U)
+#define OMNI_EVENT_FLAG_IMU_VALID (1U << 2U)
+#define OMNI_EVENT_FLAG_HANDSHAKE_OK (1U << 3U)
 
 /* ---- CAN-FD 标准帧 ID ---- */
 #define OMNI_CAN_ID_CMD_MOTION_HB 0x101U
@@ -59,6 +113,9 @@ enum omni_mgmt_msg_type {
 #define OMNI_CAN_ID_TLM_POWER_HEALTH 0x202U
 #define OMNI_CAN_ID_SYS_MGMT_REQ 0x301U
 #define OMNI_CAN_ID_SYS_MGMT_RSP 0x302U
+#define OMNI_CAN_ID_CMD_ACTUATOR_VEC 0x111U
+#define OMNI_CAN_ID_TLM_ACTUATOR_FAST 0x211U
+#define OMNI_CAN_ID_TLM_SENSOR_SYNC 0x212U
 
 /* ---- 紧凑二进制报文结构体（禁止直接强转未对齐缓冲，请用 memcpy 拷贝读取） ---- */
 /* High-frequency motion setpoint + A-core heartbeat (A_TO_M) */
@@ -130,6 +187,56 @@ typedef struct __attribute__((packed)) {
 } omni_sys_mgmt_rsp_t;
 _Static_assert(sizeof(omni_sys_mgmt_rsp_t) == 58U, "omni_sys_mgmt_rsp_t size mismatch");
 _Static_assert(sizeof(omni_sys_mgmt_rsp_t) <= OMNI_CAN_MTU_BYTES, "omni_sys_mgmt_rsp_t exceeds CAN-FD MTU");
+
+/* Universal N-DOF (up to 16) actuator command envelope + heartbeat (v0.2) (A_TO_M) */
+typedef struct __attribute__((packed)) {
+    uint16_t seq_id; /* Monotonic command sequence counter */
+    uint32_t a_ts_ms; /* A-core monotonic timestamp (ms) */
+    uint8_t embodiment_id; /* embodiment_type enum */
+    uint8_t ctrl_space; /* ctrl_space enum */
+    uint8_t dof_count; /* Active channels in cmd_vec (0-16) */
+    uint8_t req_state; /* Requested FSM state */
+    uint8_t exec_mode; /* Active motion lease owner (exec_mode) */
+    uint8_t flags; /* Control flags */
+    int16_t cmd_vec[16]; /* Universal N-DOF actuator commands (unused channels = 0) */
+    uint16_t chunk_id; /* RTC action chunk identifier */
+    uint16_t crc16; /* CRC-16/CCITT-FALSE over preceding bytes */
+} omni_cmd_actuator_vec_t;
+_Static_assert(sizeof(omni_cmd_actuator_vec_t) == 48U, "omni_cmd_actuator_vec_t size mismatch");
+_Static_assert(sizeof(omni_cmd_actuator_vec_t) <= OMNI_CAN_MTU_BYTES, "omni_cmd_actuator_vec_t exceeds CAN-FD MTU");
+
+/* Universal N-DOF fast actuator telemetry + safety veto/event flags (v0.2) (M_TO_A) */
+typedef struct __attribute__((packed)) {
+    uint16_t seq_id; /* Shared M-core tick sequence anchor for 0x211/0x212 sync */
+    uint32_t m_ts_ms; /* M-core tick uptime (ms) */
+    uint16_t echo_cmd_seq; /* Last valid CMD_ACTUATOR_VEC seq_id for RTT */
+    uint8_t embodiment_id; /* embodiment_type enum */
+    uint8_t dof_count; /* Active channels in pos_vec (0-16) */
+    uint8_t fsm_state; /* Current M-core FSM state */
+    uint8_t event_flags; /* Non-veto event_flag_bits bitmask */
+    uint16_t fault_bits; /* Active safety_veto_bits bitmask */
+    int16_t pos_vec[16]; /* Measured actuator positions (unused channels = 0) */
+    uint16_t max_load_pm; /* Peak actuator load (permille 0-1000) */
+    uint16_t crc16; /* CRC-16/CCITT-FALSE over preceding bytes */
+} omni_tlm_actuator_fast_t;
+_Static_assert(sizeof(omni_tlm_actuator_fast_t) == 50U, "omni_tlm_actuator_fast_t size mismatch");
+_Static_assert(sizeof(omni_tlm_actuator_fast_t) <= OMNI_CAN_MTU_BYTES, "omni_tlm_actuator_fast_t exceeds CAN-FD MTU");
+
+/* Synchronized tactile FSR, tip IMU, and power/thermal telemetry (v0.2) (M_TO_A) */
+typedef struct __attribute__((packed)) {
+    uint16_t seq_id; /* Shared M-core tick sequence anchor matching 0x211 */
+    uint32_t m_ts_ms; /* M-core tick uptime (ms) */
+    uint16_t tactile_mv[8]; /* FSR tactile ADC voltages (mV) */
+    int16_t imu_accel_mg[3]; /* Tip IMU accel X/Y/Z (mg) */
+    int16_t imu_gyro_mdps[3]; /* Tip IMU gyro X/Y/Z (mdps / scaled) */
+    uint16_t bus_mv; /* Bus voltage (mV) */
+    uint16_t total_curr_ma; /* Total actuator current (mA) */
+    int16_t max_temp_dc; /* Peak servo/MCU temp (0.1 deg C) */
+    uint16_t sensor_mask; /* Valid sensor channel bitmask */
+    uint16_t crc16; /* CRC-16/CCITT-FALSE over preceding bytes */
+} omni_tlm_sensor_sync_t;
+_Static_assert(sizeof(omni_tlm_sensor_sync_t) == 44U, "omni_tlm_sensor_sync_t size mismatch");
+_Static_assert(sizeof(omni_tlm_sensor_sync_t) <= OMNI_CAN_MTU_BYTES, "omni_tlm_sensor_sync_t exceeds CAN-FD MTU");
 
 /* 软件端到端 CRC-16/CCITT-FALSE 校验（防队列截断、内存踩踏与双端契约错配） */
 static inline uint16_t omni_crc16_ccitt(const uint8_t *data, size_t len)

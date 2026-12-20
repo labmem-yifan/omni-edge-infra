@@ -24,15 +24,21 @@ if str(ROOT / "edge-ros2") not in sys.path:
     sys.path.insert(0, str(ROOT / "edge-ros2"))
 
 from omni_gateway.proto import (  # noqa: E402
+    CmdActuatorVec,
     CmdMotionHb,
+    CtrlSpace,
+    EmbodimentType,
+    EventFlag,
     ExecMode,
     FsmState,
     MgmtMsgType,
     SafetyVeto,
     SysMgmtReq,
     SysMgmtRsp,
+    TlmActuatorFast,
     TlmChassisFast,
     TlmPowerHealth,
+    TlmSensorSync,
 )
 
 # 帧 ID -> 自动生成的契约 dataclass 类型映射表（统一查表分发，消除冗余分支）
@@ -42,6 +48,9 @@ _FRAME_CODECS: dict[int, type] = {
     TlmPowerHealth.CAN_ID: TlmPowerHealth,
     SysMgmtReq.CAN_ID: SysMgmtReq,
     SysMgmtRsp.CAN_ID: SysMgmtRsp,
+    CmdActuatorVec.CAN_ID: CmdActuatorVec,
+    TlmActuatorFast.CAN_ID: TlmActuatorFast,
+    TlmSensorSync.CAN_ID: TlmSensorSync,
 }
 
 
@@ -54,6 +63,10 @@ def _enum_label(enum_cls: Any, value: int) -> str:
 
 def _veto_flags(mask: int) -> list[str]:
     return [bit.name for bit in SafetyVeto if mask & int(bit)]
+
+
+def _event_flags(mask: int) -> list[str]:
+    return [bit.name for bit in EventFlag if mask & int(bit)]
 
 
 def decode_canfd_frame(can_id: int, payload: bytes) -> dict[str, Any]:
@@ -92,6 +105,16 @@ def decode_canfd_frame(can_id: int, payload: bytes) -> dict[str, Any]:
         fields["msg_type_name"] = _enum_label(MgmtMsgType, pkt.msg_type)
         fields["payload_hex"] = pkt.payload.hex()
         fields.pop("payload", None)
+    elif isinstance(pkt, CmdActuatorVec):
+        fields["embodiment_name"] = _enum_label(EmbodimentType, pkt.embodiment_id)
+        fields["ctrl_space_name"] = _enum_label(CtrlSpace, pkt.ctrl_space)
+        fields["req_state_name"] = _enum_label(FsmState, pkt.req_state)
+        fields["exec_mode_name"] = _enum_label(ExecMode, pkt.exec_mode)
+    elif isinstance(pkt, TlmActuatorFast):
+        fields["embodiment_name"] = _enum_label(EmbodimentType, pkt.embodiment_id)
+        fields["fsm_state_name"] = _enum_label(FsmState, pkt.fsm_state)
+        fields["event_names"] = _event_flags(pkt.event_flags)
+        fields["fault_names"] = _veto_flags(pkt.fault_bits)
 
     return {
         "can_id": f"0x{can_id:03X}",
