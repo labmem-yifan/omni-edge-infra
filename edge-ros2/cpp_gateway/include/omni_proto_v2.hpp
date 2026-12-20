@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <span>
 
 namespace omni::proto {
 
@@ -36,10 +35,10 @@ constexpr bool is_version_compatible(
     return true;
 }
 
-constexpr std::uint16_t crc16_ccitt(std::span<const std::uint8_t> data) noexcept {
+constexpr std::uint16_t crc16_ccitt(const std::uint8_t* data, std::size_t len) noexcept {
     std::uint16_t crc = 0xFFFFU;
-    for (const std::uint8_t byte : data) {
-        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(byte) << 8U));
+    for (std::size_t i = 0; i < len; ++i) {
+        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(data[i]) << 8U));
         for (std::uint8_t bit = 0; bit < 8U; ++bit) {
             if ((crc & 0x8000U) != 0U) {
                 crc = static_cast<std::uint16_t>((crc << 1U) ^ 0x1021U);
@@ -143,7 +142,7 @@ struct CmdMotionHb {
     std::uint8_t reserved{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &seq_id, 2U);
         off += 2U;
@@ -161,39 +160,45 @@ struct CmdMotionHb {
         off += 1U;
         std::memcpy(out.data() + off, &reserved, 1U);
         off += 1U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<CmdMotionHb> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<CmdMotionHb> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         CmdMotionHb out{};
         std::size_t off = 0;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.a_ts_ms, data.data() + off, 4U);
+        std::memcpy(&out.a_ts_ms, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.vx_mm_s, data.data() + off, 2U);
+        std::memcpy(&out.vx_mm_s, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.wz_mrad_s, data.data() + off, 2U);
+        std::memcpy(&out.wz_mrad_s, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.req_state, data.data() + off, 1U);
+        std::memcpy(&out.req_state, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.exec_mode, data.data() + off, 1U);
+        std::memcpy(&out.exec_mode, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.flags, data.data() + off, 1U);
+        std::memcpy(&out.flags, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.reserved, data.data() + off, 1U);
+        std::memcpy(&out.reserved, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -216,7 +221,7 @@ struct TlmChassisFast {
     std::uint16_t fault_bits{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &seq_id, 2U);
         off += 2U;
@@ -238,43 +243,49 @@ struct TlmChassisFast {
         off += 1U;
         std::memcpy(out.data() + off, &fault_bits, 2U);
         off += 2U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<TlmChassisFast> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<TlmChassisFast> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         TlmChassisFast out{};
         std::size_t off = 0;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.m_ts_ms, data.data() + off, 4U);
+        std::memcpy(&out.m_ts_ms, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.echo_cmd_seq, data.data() + off, 2U);
+        std::memcpy(&out.echo_cmd_seq, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.vx_act_mm_s, data.data() + off, 2U);
+        std::memcpy(&out.vx_act_mm_s, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.wz_act_mrad_s, data.data() + off, 2U);
+        std::memcpy(&out.wz_act_mrad_s, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.ticks_l, data.data() + off, 4U);
+        std::memcpy(&out.ticks_l, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.ticks_r, data.data() + off, 4U);
+        std::memcpy(&out.ticks_r, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.fsm_state, data.data() + off, 1U);
+        std::memcpy(&out.fsm_state, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.reserved, data.data() + off, 1U);
+        std::memcpy(&out.reserved, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.fault_bits, data.data() + off, 2U);
+        std::memcpy(&out.fault_bits, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -294,7 +305,7 @@ struct TlmPowerHealth {
     std::uint8_t pwr_state{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &bus_mv, 2U);
         off += 2U;
@@ -310,37 +321,43 @@ struct TlmPowerHealth {
         off += 1U;
         std::memcpy(out.data() + off, &pwr_state, 1U);
         off += 1U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<TlmPowerHealth> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<TlmPowerHealth> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         TlmPowerHealth out{};
         std::size_t off = 0;
-        std::memcpy(&out.bus_mv, data.data() + off, 2U);
+        std::memcpy(&out.bus_mv, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.curr_ma, data.data() + off, 2U);
+        std::memcpy(&out.curr_ma, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.power_mw, data.data() + off, 4U);
+        std::memcpy(&out.power_mw, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.mcu_temp_dc, data.data() + off, 2U);
+        std::memcpy(&out.mcu_temp_dc, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.min_stack_free, data.data() + off, 2U);
+        std::memcpy(&out.min_stack_free, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.cpu_pct, data.data() + off, 1U);
+        std::memcpy(&out.cpu_pct, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.pwr_state, data.data() + off, 1U);
+        std::memcpy(&out.pwr_state, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -358,7 +375,7 @@ struct SysMgmtReq {
     std::array<std::uint8_t, 48> payload{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &msg_type, 1U);
         off += 1U;
@@ -370,33 +387,39 @@ struct SysMgmtReq {
         off += 4U;
         std::memcpy(out.data() + off, &payload, 48U);
         off += 48U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<SysMgmtReq> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<SysMgmtReq> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         SysMgmtReq out{};
         std::size_t off = 0;
-        std::memcpy(&out.msg_type, data.data() + off, 1U);
+        std::memcpy(&out.msg_type, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.payload_len, data.data() + off, 1U);
+        std::memcpy(&out.payload_len, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.arg_u32, data.data() + off, 4U);
+        std::memcpy(&out.arg_u32, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.payload, data.data() + off, 48U);
+        std::memcpy(&out.payload, data + off, 48U);
         off += 48U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -414,7 +437,7 @@ struct SysMgmtRsp {
     std::array<std::uint8_t, 48> payload{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &msg_type, 1U);
         off += 1U;
@@ -426,33 +449,39 @@ struct SysMgmtRsp {
         off += 4U;
         std::memcpy(out.data() + off, &payload, 48U);
         off += 48U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<SysMgmtRsp> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<SysMgmtRsp> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         SysMgmtRsp out{};
         std::size_t off = 0;
-        std::memcpy(&out.msg_type, data.data() + off, 1U);
+        std::memcpy(&out.msg_type, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.status, data.data() + off, 1U);
+        std::memcpy(&out.status, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.arg_u32, data.data() + off, 4U);
+        std::memcpy(&out.arg_u32, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.payload, data.data() + off, 48U);
+        std::memcpy(&out.payload, data + off, 48U);
         off += 48U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -475,7 +504,7 @@ struct CmdActuatorVec {
     std::uint16_t chunk_id{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &seq_id, 2U);
         off += 2U;
@@ -497,43 +526,49 @@ struct CmdActuatorVec {
         off += 32U;
         std::memcpy(out.data() + off, &chunk_id, 2U);
         off += 2U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<CmdActuatorVec> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<CmdActuatorVec> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         CmdActuatorVec out{};
         std::size_t off = 0;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.a_ts_ms, data.data() + off, 4U);
+        std::memcpy(&out.a_ts_ms, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.embodiment_id, data.data() + off, 1U);
+        std::memcpy(&out.embodiment_id, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.ctrl_space, data.data() + off, 1U);
+        std::memcpy(&out.ctrl_space, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.dof_count, data.data() + off, 1U);
+        std::memcpy(&out.dof_count, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.req_state, data.data() + off, 1U);
+        std::memcpy(&out.req_state, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.exec_mode, data.data() + off, 1U);
+        std::memcpy(&out.exec_mode, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.flags, data.data() + off, 1U);
+        std::memcpy(&out.flags, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.cmd_vec, data.data() + off, 32U);
+        std::memcpy(&out.cmd_vec, data + off, 32U);
         off += 32U;
-        std::memcpy(&out.chunk_id, data.data() + off, 2U);
+        std::memcpy(&out.chunk_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -556,7 +591,7 @@ struct TlmActuatorFast {
     std::uint16_t max_load_pm{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &seq_id, 2U);
         off += 2U;
@@ -578,43 +613,49 @@ struct TlmActuatorFast {
         off += 32U;
         std::memcpy(out.data() + off, &max_load_pm, 2U);
         off += 2U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<TlmActuatorFast> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<TlmActuatorFast> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         TlmActuatorFast out{};
         std::size_t off = 0;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.m_ts_ms, data.data() + off, 4U);
+        std::memcpy(&out.m_ts_ms, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.echo_cmd_seq, data.data() + off, 2U);
+        std::memcpy(&out.echo_cmd_seq, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.embodiment_id, data.data() + off, 1U);
+        std::memcpy(&out.embodiment_id, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.dof_count, data.data() + off, 1U);
+        std::memcpy(&out.dof_count, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.fsm_state, data.data() + off, 1U);
+        std::memcpy(&out.fsm_state, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.event_flags, data.data() + off, 1U);
+        std::memcpy(&out.event_flags, data + off, 1U);
         off += 1U;
-        std::memcpy(&out.fault_bits, data.data() + off, 2U);
+        std::memcpy(&out.fault_bits, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.pos_vec, data.data() + off, 32U);
+        std::memcpy(&out.pos_vec, data + off, 32U);
         off += 32U;
-        std::memcpy(&out.max_load_pm, data.data() + off, 2U);
+        std::memcpy(&out.max_load_pm, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }
@@ -636,7 +677,7 @@ struct TlmSensorSync {
     std::uint16_t sensor_mask{};
     std::uint16_t crc16{};
 
-    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {
+    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {
         std::size_t off = 0;
         std::memcpy(out.data() + off, &seq_id, 2U);
         off += 2U;
@@ -656,41 +697,47 @@ struct TlmSensorSync {
         off += 2U;
         std::memcpy(out.data() + off, &sensor_mask, 2U);
         off += 2U;
-        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));
+        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);
         std::memcpy(out.data() + off, &crc16, 2U);
     }
 
-    static std::optional<TlmSensorSync> unpack(std::span<const std::uint8_t> data) noexcept {
-        if (data.size() < FRAME_SIZE) {
+    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {
+        std::array<std::uint8_t, FRAME_SIZE> out{};
+        pack(out);
+        return out;
+    }
+
+    static std::optional<TlmSensorSync> unpack(const std::uint8_t* data, std::size_t len) noexcept {
+        if (data == nullptr || len < FRAME_SIZE) {
             return std::nullopt;
         }
-        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));
+        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);
         std::uint16_t wire_crc = 0;
-        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);
+        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);
         if (wire_crc != expected) {
             return std::nullopt;
         }
         TlmSensorSync out{};
         std::size_t off = 0;
-        std::memcpy(&out.seq_id, data.data() + off, 2U);
+        std::memcpy(&out.seq_id, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.m_ts_ms, data.data() + off, 4U);
+        std::memcpy(&out.m_ts_ms, data + off, 4U);
         off += 4U;
-        std::memcpy(&out.tactile_mv, data.data() + off, 16U);
+        std::memcpy(&out.tactile_mv, data + off, 16U);
         off += 16U;
-        std::memcpy(&out.imu_accel_mg, data.data() + off, 6U);
+        std::memcpy(&out.imu_accel_mg, data + off, 6U);
         off += 6U;
-        std::memcpy(&out.imu_gyro_mdps, data.data() + off, 6U);
+        std::memcpy(&out.imu_gyro_mdps, data + off, 6U);
         off += 6U;
-        std::memcpy(&out.bus_mv, data.data() + off, 2U);
+        std::memcpy(&out.bus_mv, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.total_curr_ma, data.data() + off, 2U);
+        std::memcpy(&out.total_curr_ma, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.max_temp_dc, data.data() + off, 2U);
+        std::memcpy(&out.max_temp_dc, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.sensor_mask, data.data() + off, 2U);
+        std::memcpy(&out.sensor_mask, data + off, 2U);
         off += 2U;
-        std::memcpy(&out.crc16, data.data() + off, 2U);
+        std::memcpy(&out.crc16, data + off, 2U);
         off += 2U;
         return out;
     }

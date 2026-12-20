@@ -410,7 +410,7 @@ def render_python_codec(contract: dict[str, Any]) -> str:
 
 
 def render_cpp_header(contract: dict[str, Any]) -> str:
-    """渲染零堆分配 C++20 头文件（std::array + std::span + std::optional，无动态分配）。"""
+    """渲染零堆分配 C++17/C++20 通用头文件（std::array + std::optional，兼容 MinGW GCC 7.3 与 Linux GCC 11+）。"""
     bus = contract["bus"]
     major, minor, patch, min_compat = _parse_compat(contract)
     wire_hash = compute_wire_hash(contract)
@@ -424,7 +424,6 @@ def render_cpp_header(contract: dict[str, Any]) -> str:
         "#include <cstdint>",
         "#include <cstring>",
         "#include <optional>",
-        "#include <span>",
         "",
         "namespace omni::proto {",
         "",
@@ -453,10 +452,10 @@ def render_cpp_header(contract: dict[str, Any]) -> str:
         "    return true;",
         "}",
         "",
-        "constexpr std::uint16_t crc16_ccitt(std::span<const std::uint8_t> data) noexcept {",
+        "constexpr std::uint16_t crc16_ccitt(const std::uint8_t* data, std::size_t len) noexcept {",
         "    std::uint16_t crc = 0xFFFFU;",
-        "    for (const std::uint8_t byte : data) {",
-        "        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(byte) << 8U));",
+        "    for (std::size_t i = 0; i < len; ++i) {",
+        "        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(data[i]) << 8U));",
         "        for (std::uint8_t bit = 0; bit < 8U; ++bit) {",
         "            if ((crc & 0x8000U) != 0U) {",
         "                crc = static_cast<std::uint16_t>((crc << 1U) ^ 0x1021U);",
@@ -504,29 +503,35 @@ def render_cpp_header(contract: dict[str, Any]) -> str:
                 lines.append(f"    std::{ft.c_type} {name}{{}};")
 
         lines.append("")
-        lines.append("    void pack(std::span<std::uint8_t, FRAME_SIZE> out) noexcept {")
+        lines.append("    void pack(std::array<std::uint8_t, FRAME_SIZE>& out) noexcept {")
         lines.append("        std::size_t off = 0;")
         for name, ft in parsed_fields[:-1]:
             lines.append(f"        std::memcpy(out.data() + off, &{name}, {ft.total_bytes}U);")
             lines.append(f"        off += {ft.total_bytes}U;")
-        lines.append("        crc16 = crc16_ccitt(out.first(FRAME_SIZE - 2U));")
+        lines.append("        crc16 = crc16_ccitt(out.data(), FRAME_SIZE - 2U);")
         lines.append("        std::memcpy(out.data() + off, &crc16, 2U);")
         lines.append("    }")
         lines.append("")
-        lines.append(f"    static std::optional<{cls_name}> unpack(std::span<const std::uint8_t> data) noexcept {{")
-        lines.append("        if (data.size() < FRAME_SIZE) {")
+        lines.append("    std::array<std::uint8_t, FRAME_SIZE> pack() noexcept {")
+        lines.append("        std::array<std::uint8_t, FRAME_SIZE> out{};")
+        lines.append("        pack(out);")
+        lines.append("        return out;")
+        lines.append("    }")
+        lines.append("")
+        lines.append(f"    static std::optional<{cls_name}> unpack(const std::uint8_t* data, std::size_t len) noexcept {{")
+        lines.append("        if (data == nullptr || len < FRAME_SIZE) {")
         lines.append("            return std::nullopt;")
         lines.append("        }")
-        lines.append("        const std::uint16_t expected = crc16_ccitt(data.first(FRAME_SIZE - 2U));")
+        lines.append("        const std::uint16_t expected = crc16_ccitt(data, FRAME_SIZE - 2U);")
         lines.append("        std::uint16_t wire_crc = 0;")
-        lines.append("        std::memcpy(&wire_crc, data.data() + (FRAME_SIZE - 2U), 2U);")
+        lines.append("        std::memcpy(&wire_crc, data + (FRAME_SIZE - 2U), 2U);")
         lines.append("        if (wire_crc != expected) {")
         lines.append("            return std::nullopt;")
         lines.append("        }")
         lines.append(f"        {cls_name} out{{}};")
         lines.append("        std::size_t off = 0;")
         for name, ft in parsed_fields:
-            lines.append(f"        std::memcpy(&out.{name}, data.data() + off, {ft.total_bytes}U);")
+            lines.append(f"        std::memcpy(&out.{name}, data + off, {ft.total_bytes}U);")
             lines.append(f"        off += {ft.total_bytes}U;")
         lines.append("        return out;")
         lines.append("    }")
