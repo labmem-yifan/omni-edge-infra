@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,16 @@ FORBIDDEN_RT_GATEWAY_MODULES = {
     "ops_agent",
     "foxglove_bridge",
 }
+
+# Body Adapter 安全铁笼静态禁令（ADR-0004 决策点 5：禁止动态分配、无限阻塞、阻塞 CAN、建线程/中断、写 Flash）
+_C_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+FORBIDDEN_ADAPTER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("dynamic_alloc", re.compile(r"\b(?:malloc|calloc|realloc|free|k_malloc|k_calloc|k_free)\s*\(")),
+    ("unbounded_block", re.compile(r"\bK_FOREVER\b")),
+    ("blocking_can_send", re.compile(r"\bcan_send\s*\([^;]*,\s*NULL\s*,")),
+    ("thread_or_irq_create", re.compile(r"\b(?:K_THREAD_DEFINE|k_thread_create|IRQ_CONNECT)\s*\(")),
+    ("direct_flash_write", re.compile(r"\b(?:flash_write|flash_erase)\s*\(")),
+]
 
 
 def check_protocol_sync(root: Path) -> tuple[bool, str]:
@@ -152,6 +163,45 @@ def check_rt_gateway_isolation(root: Path) -> tuple[bool, str]:
     return True, f"已扫描 {scanned} 个 RT-Gateway 文件，未引入黑匣子落盘/Ops-Agent 模块"
 
 
+def _strip_c_comments(source: str) -> str:
+    """移除 C/C++ 注释并保留换行符，保证静态扫描不误伤注释且报错行号精确。"""
+    def _blank(match: re.Match[str]) -> str:
+        text = match.group(0)
+        return "".join("\n" if ch == "\n" else " " for ch in text)
+
+    return _C_COMMENT_RE.sub(_blank, source)
+
+
+def check_body_adapter_safety_cage(
+    root: Path,
+    adapter_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """扫描 firmware-zephyr/src/adapters 下所有 .c/.h，拦截违反安全铁笼的危险调用。"""
+    target_dir = adapter_dir if adapter_dir is not None else (root / "firmware-zephyr" / "src" / "adapters")
+    if not target_dir.exists():
+        return True, "firmware-zephyr/src/adapters 目录不存在，跳过"
+
+    violations: list[str] = []
+    scanned = 0
+    for c_file in sorted(target_dir.rglob("*")):
+        if not c_file.is_file() or c_file.suffix not in (".c", ".h"):
+            continue
+        scanned += 1
+        stripped = _strip_c_comments(c_file.read_text(encoding="utf-8"))
+        try:
+            display = str(c_file.relative_to(root))
+        except ValueError:
+            display = c_file.name
+        for rule_name, pattern in FORBIDDEN_ADAPTER_PATTERNS:
+            for match in pattern.finditer(stripped):
+                lineno = stripped.count("\n", 0, match.start()) + 1
+                violations.append(f"{display}:{lineno} ({rule_name}: {match.group(0).strip()})")
+
+    if violations:
+        return False, f"Body Adapter 违反安全铁笼禁令: {'; '.join(violations)}"
+    return True, f"已扫描 {scanned} 个 adapter C/H 文件，未发现动态分配/无限阻塞/阻塞CAN/建线程/写Flash"
+
+
 def run_unit_tests(root: Path) -> tuple[bool, str]:
     """执行 tests/ 下全量单元测试。"""
     proc = subprocess.run(
@@ -202,6 +252,7 @@ def main(root: Path = ROOT) -> int:
         ("Shell 脚本 LF 换行检查", check_shell_lf),
         ("核心域零第三方依赖检查", check_core_stdlib_only),
         ("RT-Gateway 隔离边界检查", check_rt_gateway_isolation),
+        ("Body Adapter 安全铁笼静态检查", check_body_adapter_safety_cage),
         ("全量单元测试", run_unit_tests),
         ("Mock Harness SLO 门禁", run_mock_harness_slo),
     ]
