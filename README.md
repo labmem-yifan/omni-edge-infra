@@ -1,75 +1,88 @@
-# `omni-edge-infra` (`OmniEdge Sentry`)
+# `omni-edge-infra` (`OmniEdge Sentry` · `v0.2.0`)
 
-面向**端-边异构移动机器人**的软件定义实时底座与 AI-Native 工程治控基础设施。  
-横跨 **MCU 硬实时安全域（Zephyr RTOS）↔ 边缘计算隔离域（Linux + Docker `cgroups` + ROS 2 / TROS.B）↔ 控制与白盒调优面（Agent Harness）**，以真机实测与机械红线门禁取代纯软演示。
+面向**端-边异构具身机器人**的**软件定义通用受肉实时底座**（支持轮式底盘 / 柔体触手 / 灵巧手多体 Zonal SOA 扩展）与 AI-Native 工程治控基础设施。  
+横跨 **MCU 硬实时安全域（Zephyr RTOS + `body_adapter` 铁笼）↔ 边缘计算隔离域（Linux `cgroups` + 双 BPU 零拷贝 + `C++20 RTC` 网关 + `Koopman-MPC`）↔ 控制与白盒调优面（Agent Harness）**，以真机实测与机械红线门禁取代纯软演示。
 
-> **快速导航**：[架构规范 RFC-001](docs/architecture.md) · [真机路线图 M1–M3](docs/roadmap.md) · [M1.1 真机排障案例 #1](docs/profiling/case-01-rdkx5-rt-scheduling.md) · [系统组件速查表](docs/patterns-cheatsheet.md) · [AI 工程宪法 AGENTS.md](AGENTS.md)
+> **快速导航**：[架构规范 RFC-001](docs/architecture.md) · [柔体受肉与 RTC RFC-003](docs/rfc-003-agentic-continuum-tentacle.md) · [真机路线图 M1–M3](docs/roadmap.md) · [Linux RT 压测 #1](docs/profiling/case-01-rdkx5-rt-scheduling.md) · [Python vs C++20 压测 #4](docs/profiling/case-04-rdkx5-python-vs-cpp20-rtc-bench.md) · [System 1 全栈实测 #5](docs/profiling/case-05-rdkx5-sys1-fullstack-vision-koopman-rt.md) · [30 条真机踩坑战例](docs/career/real-hardware-war-stories-and-pitfalls.md) · [AI 工程宪法 AGENTS.md](AGENTS.md)
 
 ---
 
-## 三域异构架构
+## 三域异构通用架构（`v0.2.0`）
 
 ```mermaid
 flowchart LR
     subgraph A["Domain A: Real-Time Safety (STM32H723 / Zephyr)"]
-        M7["Zephyr RTOS + Zbus + FDCAN1<br/>200ms Watchdog & Safety Veto<br/>MCUboot 双槽回滚"]
+        M7["Zephyr RTOS + Zbus + FDCAN1<br/>4函数 body_adapter 安全铁笼<br/>200ms Watchdog & Safety Veto"]
     end
 
     subgraph B["Domain B: Edge Compute (RDK X5 8GB / Linux cgroups)"]
-        RT["Container 1: RT-Gateway (Core 6-7, SCHED_FIFO)<br/>ServiceRegistry / MotionArbiter / LocalSafetyShield"]
-        AI["Container 2: AI-Perception (Core 2-5, 10 TOPS BPU)<br/>TogetheROS.Bot 零拷贝视觉感知"]
-        OPS["Container 3: Ops-Agent (Core 0-1, 低优 IO)<br/>30s 环形黑匣子 + 原子落盘"]
-        AI -- "只读观测快照 (带时间戳)" --> RT
+        RT["Core 6-7: C++20 RT-Gateway<br/>SCHED_FIFO 70 + mlockall + RTC<br/>ServiceRegistry / MotionArbiter / Shield"]
+        AI["Core 2-5: 双 BPU (DStereoV2.4_int8 + YOLOv12n)<br/>硬件 JPU 共享内存零拷贝<br/>MPPI+2D ZCBF / Recursive Koopman-MPC"]
+        OPS["Core 0-1: Ops-Agent (低优 IO)<br/>30s 环形黑匣子 (fsync + pre_checkpoint)"]
+        AI -- "连续 Action Chunk & 观测快照" --> RT
         RT -. "故障事件 (严禁反向导入写盘)" .-> OPS
     end
 
     subgraph C["Domain C: Control Plane & Harness"]
-        CTRL["运维控制台 + Glassbox Harness<br/>白盒实验账本 / 灵敏度探针 / 云端语义指令"]
+        CTRL["Cloud VLM/ER + Glassbox Harness<br/>白盒实验账本 / 灵敏度探针 / 运维骨架"]
     end
 
-    M7 <-- "CAN-FD 1M/5Mbps<br/>唯一真理源 protocol.json" --> RT
-    RT <-- "结构化 Action & 遥测" --> CTRL
+    M7 <-- "1M/5Mbps CAN-FD (protocol.json v0.2.0)<br/>四端生成: C11 / Python / C++20 / DBC" --> RT
+    RT <-- "结构化目标 & 遥测" --> CTRL
     OPS -- "触发冻结取证报告" --> CTRL
 ```
 
 ---
 
-## 真机工程里程碑进度
+## 工程里程碑进度（截至 `v0.2.0-sys1-cpp20-koopman`）
 
 | 阶段 | 目标 | 当前状态 | 核心实证产出 |
 | :--- | :--- | :---: | :--- |
-| **P0** | 协议契约沙盒、`RT-Gateway`、`Ops-Agent`、`Glassbox Harness` 与全仓门禁 | ✅ **已封板** | `check_all.py` 6/6 门禁通过、33 项边界单测全绿 |
-| **M1.1** | `RDK X5 (aarch64)` 8 核 Linux 实时域与调度抖动 Profiling | ✅ **已实证** | 尾延迟 `3098 μs → 48 μs`（**64.5× 压降**）、[排障案例 #1](docs/profiling/case-01-rdkx5-rt-scheduling.md) |
-| **M1.2** | `STM32H723` (`NUCLEO-H723ZG`) + `TJA1051T/3` 物理 CAN-FD 闭环与 `MCUboot` | 🚧 **进行中** | 硬件已齐活，推进 Zephyr `FDCAN1` 点火与物理看门狗实测 |
-| **M2** | `RDK GS130W` 双目 BPU 零拷贝、`cgroups` 三容器隔离与 OOM 故障注入 | ⏳ **待 M1.2 收口** | 验证 BPU 满载击杀视觉容器后的策略 X/Y 降级与黑匣子落盘 |
-| **M3** | 高信噪比作品集证据包收口（波形、Profiling 对比与故障录屏） | ⏳ **待 M2 收口** | — |
+| **P0** | 契约沙盒、`RT-Gateway`、`Ops-Agent`、`Glassbox Harness` 与全仓门禁 | ✅ **已封板** | `check_all.py` **7/7** 门禁通过、**118 项**边界单测全绿 |
+| **M1.1** | `RDK X5 (aarch64)` 8 核 Linux 实时域与调度抖动 Profiling | ✅ **已实证** | 尾延迟 `3098 μs → 48 μs`（**64.5× 压降**）、[案例 #1](docs/profiling/case-01-rdkx5-rt-scheduling.md) |
+| **M1.2** | 物理 `1M/5Mbps CAN-FD` 闭环、Policy X/Y 熔断与黑匣子断电加固 | ✅ **主体完成** | `can0` `1000/1000` 零丢发、黑匣子 `fsync` 死亡窗口 `40s → 0.05s`；`MCUboot` 双区回滚在 [feat/m1-2-mcuboot-dcache](https://github.com/labmem-yifan/omni-edge-infra/tree/feat/m1-2-mcuboot-dcache) 待实刷 |
+| **M2** | 双 BPU 并发零拷贝、`cgroup v2 OOM` 硬隔离与 `MPPI+2D ZCBF` 连续大脑 | ✅ **已实证** | `DStereoV2.4_int8 + YOLOv12n` `bpu0=61%~68% / 48.1°C`、OOM `exit=137` 精准隔离 |
+| **v0.2.0 / P1–P2** | `N=16` 通用受肉契约、`body_adapter` 铁笼、`C++20 RTC`、`Koopman-MPC` 与全栈实测 | ✅ **已实证** | 四端代码生成、`C++20` `500Hz` 加速 **`167.4×`**、`Koopman-MPC` `18.89 mm`、[案例 #4](docs/profiling/case-04-rdkx5-python-vs-cpp20-rtc-bench.md) / [案例 #5](docs/profiling/case-05-rdkx5-sys1-fullstack-vision-koopman-rt.md) |
+| **P3** | 柔体触手物理样机组装、M 核 `v0.2.0` 固件升级与 5s 自标定闭环 | 🚧 **下一步** | 硬件选型已对齐 `shoggoth-mini`（`3× ST3215 12V 30kg` + `TPU 95A`），待采购与合装 |
 
 ---
 
-## M1.1 真机实证摘要（`RDK X5 8GB`, `Linux 6.1.83 SMP PREEMPT aarch64`）
+## 核心真机实证摘要（`RDK X5 8GB`, `Linux 6.1.83 SMP PREEMPT aarch64`）
 
-在 8× Cortex-A55 上使用 `stress-ng --cpu 8 --vm 2 --vm-bytes 256M` 制造满载算力与内存缺页噪音，通过 `cyclictest` + `perf stat` + SocketCAN (`vcan0`) + `/proc/<pid>/task/*/status` 对比四组真实调度策略：
+### 1. `M1.1` Linux 实时调度与 `cpuset` 隔离（[case-01](docs/profiling/case-01-rdkx5-rt-scheduling.md)）
+- 8 核 `stress-ng` 满载下，默认 `SCHED_OTHER` 唤醒尾延迟 **`3098 μs`**；启用 `SCHED_FIFO 80 + mlockall + cpuset (Core 6-7)` 后压降至 **`48 μs`（64.5×）**；同时现场抓出“仅绑控制线程漏绑收包线程引发跨核锁争抢”（`54 → 302 → 75 μs`）。
 
-| 指标 | 空载 `SCHED_OTHER` | 8 核满载 `SCHED_OTHER` (Baseline) | 满载 `SCHED_FIFO 80` + `mlockall` + `ctrl` 绑核 | 完整 `cpuset` 隔离（噪音 `0-5`，RT 独占 `6-7`） |
-| :--- | :---: | :---: | :---: | :---: |
-| **`cyclictest` Max 尾延迟 (μs)** | 343 | **3098 (3.1ms)** | **61** (↓50.8×) | **48** (↓64.5×) |
-| **`sim_mcore` 控制抖动 (μs)** | 129 | **430** | **54** | **75** *(由半隔离异常回升 `302` 救回 4×)* |
-| **`bench_ipc` RTT p50 / p99 (ms)** | 6.808 / 11.243 | 5.849 / 10.716 | 5.843 / 10.810 | **4.954 / 10.040** |
+### 2. `P2.2` 热路径 `Python 3.10 vs C++20` + `RTC` 消融（[case-04](docs/profiling/case-04-rdkx5-python-vs-cpp20-rtc-bench.md)）
 
-**现场抓出的 2 个真机工程发现（纯软 Mock 未暴露）**：
-1. **跨核互斥锁争抢引发抖动反弹（`54 → 302 → 75 μs`）**：仅绑定 `ctrl` 线程到 Core 7 而放任普通优先级的 `rx` 收包线程游走至 Core 0–5 噪音区时，`rx` 持锁 `g_state_mtx` 被抢占导致 `cpu-migrations` 升至 13 次、`ctrl` 抖动飙回 `302 μs`；将整进程限制进 Core 6–7 后回落至 `75 μs`。
-2. **Linux SocketCAN 非阻塞 `BlockingIOError`**：`bench_ipc.py` 剩余窗口归零调用 `settimeout(0.0)` 时，Linux `vcan0` 空队列抛出 `BlockingIOError (EAGAIN)` 而非 `TimeoutError`，首跑即定位修复并补入回归单测。
+| 分组 | 运行时 & 调度 | `compute_us p50 / p99 / max` | `tick_jitter_us p99 / max` | `hot_minor` | 结论 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **G2 加压 RT** (`500Hz, N=10000`) | Python 3.10 (`Core 6, FIFO 70`) | `980.46 / 1108.46 / 1557.92` | `75.48 / 114.48` | `223` | 单计算已占 **`55.4%`** 周期 |
+| **G2 加压 RT** (`500Hz, N=10000`) | **C++20** (`Core 6, FIFO 70, mlock`) | **`3.54 / 6.62 / 12.12`** | **`21.22 / 74.46`** | **`0`** | **`p99` 快 `167.4×`**，仅占 **`0.33%`** |
+| **G3 同核 CFS** (`500Hz, N=5000`) | Python 3.10 (`Core 2-5`, 混跑) | `871.79 / 1031.63 / 21170.27` | **`14388.84 / 28946.38`** | `120` | 丢 `7.2~14.5` 拍 |
+| **G3 同核 CFS** (`500Hz, N=5000`) | C++20 (`Core 2-5`, 混跑) | `4.42 / 7.83 / 124.38` | `106.18 / 7561.34` | `20` | **无 RT 保护，C++ 仍卡 `7.56 ms`** |
 
-> 完整原始数据、内核配置约束（如出厂 BSP 裁剪 `CONFIG_FTRACE` 下的观测方案）与 Trade-off 分析见 [case-01-rdkx5-rt-scheduling.md](docs/profiling/case-01-rdkx5-rt-scheduling.md)。
+- **`500Hz RTC` 消融**（`inject_delay=200ms`）：`max_step_delta` `1700 → 321 ticks`（**`5.30×`**），`max_jerk` 降低 **`5.39×`**，额外耗时仅 `+0.45 μs`。
+- 含 **Amdahl 定律 + 三层性能税 + Roofline** 理论估算推导（粗估 `20×3×3 ≈ 180×`，吻合实测 `167.4×`）。
+
+### 3. `System 1` 全栈双 BPU 同框实测（[case-05](docs/profiling/case-05-rdkx5-sys1-fullstack-vision-koopman-rt.md)）
+
+| 层级 | 模块（硬件 / 语言） | 实测速度 / 延迟 | 关键边界 |
+| :--- | :--- | :---: | :--- |
+| **立体视觉** | `DStereoV2.4_int8` + 硬件 JPU（`BPU`） | **`9.82 Hz`**（`428` 帧, 有效像素 `99.63%`） | 锁 `10 fps` 留散热余量 |
+| **语义检测** | `YOLOv12n` 共享内存（`BPU`） | **`9.33 Hz`**（`407` 帧, `infer=22ms`） | 与双目合计 **`bpu0=61%~68%`、`48.1°C`** |
+| **连续大脑** | `:8091 MPPI (K=32,H=10) + 2D ZCBF`（Py） | **`10.0 Hz`**（`solve=33.5~40.3 ms`） | A55 单核极限 `~25~30 Hz` |
+| **柔体自适应** | `Recursive Koopman-MPC + UKF`（Py, A55） | `p50=10.05 ms / p99=10.41 ms` | 误差 **`18.89 mm`**（vs PCC `31.98` / Broyden `43.55`），顶死 `100Hz` |
+| **实时网关** | `C++20 RT-Gateway + RTC`（`Core 6, FIFO 70`） | **`500Hz`**: `compute p99=13.29 μs`, `jitter max=88.87 μs` | 双 BPU 下 DDR 争抢使 `p99` 翻倍，仍仅占周期 `0.66%`、**`hot_minor=0`** |
+| **物理总线** | `1M/5Mbps CAN-FD`（`can0 ↔ STM32H723`） | **`100Hz` `1000/1000`**, `compute p99=87.29 μs` | **`ERROR-ACTIVE (tx 0 rx 0)`**，零错误零新增丢包 |
 
 ---
 
 ## 核心工程设计原则
 
-- **单一真理源协议生成（SSOT + Codegen）**：所有跨核 CAN-FD 帧结构统一定义于 [protocol.json](docs/contracts/protocol.json)，通过 [gen_protocol.py](tools/gen_protocol.py) 自动生成 C 结构体（`__attribute__((packed))` + `_Static_assert`）与 Python `struct` 编解码，杜绝双端手写漂移。
-- **安全权威下沉与防假活（Watchdog & Anti-False-Liveness）**：A 核将仲裁（[arbiter.py](edge-ros2/omni_gateway/arbiter.py)）、本地安全护栏（[safety_shield.py](edge-ros2/omni_gateway/safety_shield.py)）与 `0x101` 心跳合入同一 [step()](edge-ros2/omni_gateway/gateway_core.py) 周期，防止独立喂狗线程产生“假活”；断流超 200ms 由 M 核行使硬件级 `Safety Veto` 强制锁停。
-- **舱壁隔离与零依赖红线（Bulkhead Isolation）**：通过 [docker-compose.rdkx5.yml](docker/docker-compose.rdkx5.yml) 按核切分三容器，并把 30s 环形内存黑匣子（[blackbox_recorder.py](ops-agent/ops_agent/blackbox_recorder.py)）彻底隔离进 `Ops-Agent`；核心域坚持 **纯 Python 标准库零第三方依赖**。
-- **AI-Native 机械门禁与白盒实验**：由 [AGENTS.md](AGENTS.md) 约束协作边界，任何提交前必须通过 [check_all.py](tools/check_all.py) 6 项只读静态/动态门禁；Agent 调参通过 [glassbox_harness.py](harness/glassbox_harness.py) 强制执行白名单与单调退步自动回滚。
+- **单一真理源四端生成（SSOT + Codegen）**：跨核通用契约 [protocol.json](docs/contracts/protocol.json)（`v0.2.0`, `wire_hash=0x12D43D97`, `N=16`）由 [gen_protocol.py](tools/gen_protocol.py) 自动生成 C11（[omni_proto.h](firmware-zephyr/include/omni_proto.h)）、Python（[proto.py](edge-ros2/omni_gateway/proto.py)）、C++17/20（[omni_proto_v2.hpp](edge-ros2/cpp_gateway/include/omni_proto_v2.hpp)）与 DBC（[omni_proto.dbc](docs/contracts/omni_proto.dbc)），支持双向语义化版本区间握手与双帧同步。
+- **4 函数 `body_adapter` 安全铁笼**：新身体只需实现 [body_adapter.h](firmware-zephyr/include/body_adapter.h) 4 个极薄函数，由 [body_safety_cage.c](firmware-zephyr/src/body_safety_cage.c) 与静态门禁严禁动态分配、阻塞 CAN、写 Flash 或越界执行。
+- **舱壁隔离与防断电黑匣子**：通过 [docker-compose.rdkx5.yml](docker/docker-compose.rdkx5.yml) 硬隔离三容器；[blackbox_recorder.py](ops-agent/ops_agent/blackbox_recorder.py) 强制 `fsync` + 目录 `fsync` + `pre_checkpoint`（将断电丢失窗口压至 `~0.05s`）并隔离 `RT-Gateway`。
+- **核心域零第三方依赖 & 机械门禁**：`edge-ros2/omni_gateway/`、`ops-agent/ops_agent/`、`tools/`、`harness/`、`experiments/m3_tentacle_koopman/` 保持纯 Python 3.12 标准库；提交前必须通过 [check_all.py](tools/check_all.py) **7 项**静态/动态门禁。
 
 ---
 
@@ -80,44 +93,46 @@ omni-edge-infra/
 ├── AGENTS.md                        # AI-Native 工程宪法、开发红线与防绿灯抽查规范
 ├── docs/
 │   ├── architecture.md              # RFC-001 完整三域架构、状态机与安全边界
-│   ├── roadmap.md                   # M1–M3 真机硬核冲刺路线图
 │   ├── rfc-002-incarnation.md       # RFC-002 赛博灵魂受肉与 Body Manifest 规范
-│   ├── patterns-cheatsheet.md       # 8 大核心系统架构模式速查与打卡题库
-│   ├── adr/                         # 架构决策记录 (0001 协议 / 0002 STM32H723 / 0003 待拍板权衡)
-│   ├── contracts/protocol.json      # 跨核 CAN-FD 协议唯一真理源 (v0.1.0)
-│   ├── modules/                     # 各模块源码级设计说明与 Review 导览
-│   └── profiling/                   # 真机系统级 Profiling 与故障复盘报告
-├── firmware-zephyr/                 # Domain A: Zephyr RTOS 固件 + STM32H723/MCUboot 设备树
-├── edge-ros2/                       # Domain B-1: RT-Gateway 实时网关核 (纯标准库实现)
-├── ops-agent/                       # Domain B-3: 30s 触发式内存黑匣子与 .tmp 原子落盘
+│   ├── rfc-003-agentic-continuum-tentacle.md  # RFC-003 柔体触手受肉、RTC 与 Koopman-MPC 设计
+│   ├── roadmap.md                   # M1–M3 真机硬核冲刺路线图
+│   ├── patterns-cheatsheet.md       # 核心系统架构模式速查与面试打卡题库
+│   ├── adr/                         # 架构决策记录 (0001–0004)
+│   ├── contracts/                   # protocol.json (v0.2.0 唯一真理源) + omni_proto.dbc
+│   ├── profiling/                   # case-01 ~ case-05 真机 Profiling 与对比报告
+│   └── career/real-hardware-war-stories-and-pitfalls.md  # #1–#30 真机踩坑与风险台账
+├── firmware-zephyr/                 # Domain A: Zephyr RTOS + body_adapter 安全铁笼
+├── edge-ros2/
+│   ├── omni_gateway/                # RT-Gateway 网关核 + frame_sync 握手/双帧同步
+│   └── cpp_gateway/                 # C++17/20 零堆 RTC 实时网关与 RDK X5 构建脚本
+├── ops-agent/                       # Domain B-3: 触发式防断电内存黑匣子 (fsync + pre_checkpoint)
+├── experiments/
+│   ├── m1_m2_full_loop/             # 物理 5Mbps CAN-FD 桥接、Policy X/Y、cgroup OOM 与双 BPU 探针
+│   ├── m2_continuous_brain/         # 双 BPU 连续大脑 (:8091 MPPI + 2D ZCBF QP)
+│   ├── m2_cpp_bench/                # RDK X5 Python vs C++20 与 System 1 全栈实测脚本及原始日志
+│   └── m3_tentacle_koopman/         # 纯标准库 Recursive Koopman-MPC + UKF + 三路消融
 ├── docker/                          # Linux vcan0 脚本与 RDK X5 三容器 cgroups 编排
-├── harness/                         # SocketCAN/Mock 压测台、C 版 M-core 替身与白盒实验账本
+├── harness/                         # bench_ipc / bench_py_vs_cpp / glassbox_harness
 ├── infra-platform/                  # Domain C: 运维控制面与薄 FastAPI/WS 骨架 (已冻结)
-├── tools/                           # gen_protocol.py / candecode.py / check_all.py 全仓门禁
-└── tests/                           # 含负面/异常路径守卫的零依赖单元测试 (33 tests)
+├── tools/                           # gen_protocol.py / candecode.py / check_all.py
+└── tests/                           # 含 C11/C++ ABI 与负面路径守卫的单元测试 (118 tests)
 ```
 
 ---
 
-## 一键校验与真机复现
-
-### 1. 本地全仓门禁（零第三方依赖，约 3 秒）
+## 一键校验与复现
 
 ```bash
+# 1. 全仓 7 项只读门禁（契约四端同步 / .sh 纯 LF / 零依赖 / 隔离扫描 / C 安全铁笼 / 118 单测 / SLO）
 python -B tools/check_all.py
-```
 
-自动依次检查：C/Python 协议契约逐字同步、`.sh` 纯 LF 换行、核心域零第三方依赖 AST 扫描、`RT-Gateway` 磁盘 IO 隔离静态扫描、全量单元测试（33 项）、以及 Mock Harness 100Hz + 200ms 看门狗 SLO 门禁。
+# 2. 本地 Python vs C++17/20 + RTC 消融对照基准
+python -B harness/bench_py_vs_cpp.py --frames 200 --rate-hz 100
 
-### 2. RDK X5 (`vcan0`) 真机闭环与调度对比复现
+# 3. 柔体触手三路消融（Analytic PCC vs Local Broyden vs Recursive Koopman-MPC）
+python -B -m experiments.m3_tentacle_koopman.run_ablation
 
-```bash
-# 1) 拉起虚拟 CAN-FD (MTU=72) 并编译 C 版 M-core 替身
-bash docker/setup_vcan.sh
-gcc -O2 -Wall -Wextra -Werror -pthread -Ifirmware-zephyr/include harness/sim_mcore_canfd.c -o harness/sim_mcore_canfd
-
-# 2) 运行隔离组：噪声限 Core 0-5，RT 进程绑定 Core 6-7 + SCHED_FIFO 80
-taskset -c 0-5 stress-ng --cpu 6 --vm 2 --vm-bytes 256M --timeout 30s --quiet &
-sudo taskset -c 6-7 ./harness/sim_mcore_canfd --iface vcan0 --sched-fifo 80 --cpu 7 &
-sudo chrt -f 70 taskset -c 6 python3 -B harness/bench_ipc.py --transport socketcan --iface vcan0 --frames 300 --rate-hz 100
+# 4. RDK X5 真机一键复现（P2.2 基准与 System 1 全栈同框）
+bash experiments/m2_cpp_bench/run_rdkx5_p2_2_bench.sh
+bash experiments/m2_cpp_bench/run_rdkx5_sys1_fullstack_bench.sh
 ```
