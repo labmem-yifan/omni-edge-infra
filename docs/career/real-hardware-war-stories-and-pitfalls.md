@@ -181,3 +181,60 @@
 - **现场坑点**：打通双 BPU 并发时，`dnn_node_example` (`YOLOv12n`) 仅消费 `/hbmem_img`（`hbm_img_msgs/HbmMsg1080P`），而 `hobot_stereonet` 发布标准 `sensor_msgs/Image (nv12)`；直接用 `hobot_codec_decode` 转格式报错 `nv12 cannot be encoded to nv12`、`HobotVdec: Invalid in_format: nv12`。
 - **硬件 JPU 零 CPU 绕行方案**：串联 `hobot_codec_encode (nv12 -> jpeg)` + `hobot_codec_decode (jpeg -> shared_mem nv12 /hbmem_img)` 仅耗时几毫秒硬件 JPU 即打通，实测 **`DStereoV2.4_int8 (9.980 Hz)` + `YOLOv12n (9.863 Hz, infer=22.0ms)`** 并发仅占 **`bpu0=60%`**、温度 **`46.5~47.5°C`**（而 44MB 开放词汇 `DOSOD` 会直接把 `bpu0` 吃满至 `100%`）。
 - **为何抛弃离散动作原语（`approach/backup/halt`）**：离散原语只能由大模型充当慢速开关，无法平滑转向追踪或吸收动态障碍速度；在双 BPU 释放出连续 10Hz 深度+语义 3D 坐标后，端侧必须上行连续轨迹空间 `MPPI Action Chunk + 2D 动态 ZCBF QP`。
+
+---
+
+## 第六篇：通用受肉 v0.2、安全铁笼、C++ RTC 与在线 Koopman-MPC 踩坑与风险台账（2026-12-20）
+
+### 战例 #23：黑匣子 `fp.flush()` 不等于物理落盘、预检点抢槽位与 `GW-P0-1` 写盘线程崩溃死锁
+- **现场隐患与修复**（[blackbox_recorder.py](file:///d:/Projects/omni-edge-infra/ops-agent/ops_agent/blackbox_recorder.py)）：
+  1. **`fp.flush()` 只到 Page Cache，突然断电直接丢光**：原版写完临时文件只做了 `flush()` + `os.replace()`，未调 `os.fsync()`（文件数据+元数据）及 POSIX 目录 `fsync`，也未在故障触发瞬间先刷一份 `pre` 快照，导致理论断电丢失窗口高达 **~40s**（30s `pre` + 10s `post`）。**解法**：默认开启 `fsync=True` + POSIX `_fsync_dir` + 异常时清理残余 `.tmp` 文件，并新增 `checkpoint_pre_on_trigger=True`，在触发 `t=0` 瞬间先原子落盘 `pre` 窗口，把最坏死亡窗口压到 **~0.05s**。代价是每次触发多 1 次顺序写盘，且不防 `t=0` 前的硬断电。
+  2. **`max_pending_dumps=1` 下 `pre_checkpoint` 挤占 `final` 槽位**：队列上限为 1 时，若 `pre` 快照仍在写盘，随后的 `final` 全量快照会被误丢弃。修复为按类型区分/不抢占最终提交语义，并由单测覆盖。
+  3. **`GW-P0-1` 写盘线程崩溃后永久失聪**：重构为 `deque + Condition` 异常隔离写盘线程，捕获 I/O 异常后恢复线程/状态而不拖垮采集循环。
+  4. **CRLF 噪声 diff**：本地工作区该文件曾被写成 CRLF（而 `HEAD` blob 是纯 LF、`core.autocrlf=false`），一度把 `git diff --stat` 膨胀到 **749 行**；归一化回纯 LF 后回归 **213 行**干净增量。
+
+### 战例 #24：Windows MinGW GCC 7.3 两大跨平台隐坑（`-mms-bitfields` 与缺 C++20 `<span>`）
+- **踩坑现场**：
+  1. **打包结构体 `_Static_assert` 全线炸裂**（[test_body_adapter_cage.py](file:///d:/Projects/omni-edge-infra/tests/test_body_adapter_cage.py)）：用 `gcc -std=c11 -Wall -Wextra -Werror` 编译 `omni_proto.h` 时，8 个 `_Static_assert` 全报 `size mismatch`。**根因**：Windows MinGW GCC 默认启用 `-mms-bitfields`，会按 MSVC 规则对齐而忽略 `__attribute__((packed))` 的位域压缩语义。**解法**：在 `win32` 测试编译参数中显式加 `-mno-ms-bitfields` 后，8 条静态断言与 C11 四函数安全铁笼测试全部零警告通过。
+  2. **缺 C++20 `<span>`**：宿主机 MinGW GCC 7.3.0 不支持 `<span/>`，导致 [omni_proto_v2.hpp](file:///d:/Projects/omni-edge-infra/edge-ros2/cpp_gateway/include/omni_proto_v2.hpp) 无法在 Windows 本地做基准编译。**解法**：修改 [gen_protocol.py](file:///d:/Projects/omni-edge-infra/tools/gen_protocol.py) 的 `render_cpp_header()`，改用 `(const std::uint8_t*, std::size_t)` 与 `std::array<std::uint8_t, FRAME_SIZE>` 接口，实现 **C++17 / C++20 双兼容**。
+- **工程教训**：跨平台零依赖单测一旦引入 C/C++ 编译门禁，必须把 ABI 编译选项（`-mno-ms-bitfields`）与标准库特性下限（C++17 vs C++20）显式固化在构建脚本和门禁测试里。
+
+### 战例 #25：`RTC` 冻结前缀时长大于新块周期（`200ms > 100ms`）导致融合窗饥饿
+- **现象**：[test_cpp_gateway_and_rtc.py](file:///d:/Projects/omni-edge-infra/tests/test_cpp_gateway_and_rtc.py) 断言 `RTC` 启用后 `max_step_delta < 1700.0` 失败（`1700.0 not less than 1700.0`）。
+- **根因**：Action Chunk 每 `100ms` 到达一次，但 `freeze_until_ms` 每次被推迟 `+200ms`，导致调度器永远处于冻结期、进不了软掩码融合窗口（soft-mask blend window），直到 `max_chunk_age_ms=500` 超时被迫硬切！
+- **解法**：在 [rtc_ndof_scheduler.hpp](file:///d:/Projects/omni-edge-infra/edge-ros2/cpp_gateway/include/rtc_ndof_scheduler.hpp)、[rt_gateway_bench.cpp](file:///d:/Projects/omni-edge-infra/edge-ros2/cpp_gateway/src/rt_gateway_bench.cpp) 与 [bench_py_vs_cpp.py](file:///d:/Projects/omni-edge-infra/harness/bench_py_vs_cpp.py) 中同步收敛节奏为 `chunk_every=40` 拍（`400ms`）、`prefix_horizon_d=1`（`100ms`）、`blend_tau_ms=60.0ms`、`max_chunk_age_ms=800ms`。
+- **实测结果**（Py 与 C++ 完全对齐）：`RTC OFF` `max_step_delta=1700.0, max_accel=1.70e7, max_jerk=3.40e9` vs `RTC ON` `max_step_delta=321.0, max_accel=3.21e6, max_jerk=5.84e8`（**Jerk 降低 `5.82×`**）。
+
+### 战例 #26：Windows `15.6 ms` 定时器粒度导致 `tick_jitter` 失真——区分纯计算耗时与 OS 调度抖动
+- **实测边界**（本机 Windows Loopback，`200` 帧 @ `100Hz`）：
+  - **纯 CPU 计算耗时（`compute_us`，可信对比）**：
+    - Python 3.12：`p50=282.6 μs`, `p95=415.0 μs`, `p99=505.7 μs`, `max=707.6 μs`（`gc_collections=0, crc_errors=0`）
+    - C++17 `-O2`：**`p50=3.8 μs`（快 `74.4×`）, `p95=8.1 μs`（快 `51.2×`）, `p99=39.5 μs`（快 `12.8×`）, `max=69.5 μs`（快 `10.2×`）**（`crc_errors=0`）
+  - **定时唤醒抖动（`tick_jitter`，不可用于结论）**：MinGW `sleep_until` 受限于 Windows 默认 `15.6 ms` 系统时钟粒度，打出了 `p99=14416.0 μs`。
+- **面试纪律**：绝不能拿 Windows 跑出来的 `tick_jitter` 冒充实时性指标；真实的 `tick_jitter`、`page_faults` 与 `SCHED_FIFO 70 + mlockall` 表现，必须留待 P2.2 在 RDK X5 Linux 上用 [build_rdkx5.sh](file:///d:/Projects/omni-edge-infra/edge-ros2/cpp_gateway/build_rdkx5.sh) + `clock_nanosleep` 实测出数（`N=10,000`）。
+
+### 战例 #27：`Recursive Koopman-MPC` 经典 RLS 协方差发散与外力接触污染动力学
+- **现场翻车**：[koopman_mpc.py](file:///d:/Projects/omni-edge-infra/experiments/m3_tentacle_koopman/koopman_mpc.py) 首版用经典 `P` 矩阵递推最小二乘（`λ=0.94, cov=10*I`），在 30 步秩亏激励下出现 **Covariance Windup**，直接发散炸出 `overall_rmse=118.83 mm` 与 `safe_reason="NON_FINITE_ROLLOUT"`。同时，`Local 3×3 Broyden` 初版初始 Jacobian 偏小 `3.3×`（`0.004` vs 物理 `0.013 m/mm`），`r_abs/r_du` 相对米制代价项 `S_u^T Q S_u` 也大了 `20×`。
+- **解法**：
+  1. 用**指数遗忘正则化 Gram/Cross 正规方程**（`G = λG + φφᵀ`, `(G + reg·I)Θ = H + reg·Θ_prior`, `λ=0.90, reg=0.04`）彻底替代经典 `P` 矩阵 RLS；
+  2. 将 self-babbling 改为双频激励，并调准 `r_abs=0.0008, r_du=0.0015`；
+  3. 视觉遮挡或外力接触时显式置 `skip_update=True` 冻结参数更新，避免把外力碰撞学进“自由空间动力学”；
+  4. 校准 Broyden 初始 `jac=0.010`。
+- **三路消融实测**（[run_ablation.py](file:///d:/Projects/omni-edge-infra/experiments/m3_tentacle_koopman/run_ablation.py)，`200` 步 = `20s @ 10Hz`，`k=80` 挂 `40g` 载荷，`k=130..144` 遮挡 `1.5s`，`k=150..159` `tendon 1` `+380 pm` 接触）：
+  - `Analytic PCC`：overall `31.98 mm` | nominal `24.97 mm` | post-payload `35.91 mm` | occlusion `27.32 mm` | solve `0.002 / 0.005 ms`
+  - `Local 3×3 Broyden`：overall `43.55 mm` | nominal `29.93 mm` | post-payload `50.64 mm` | occlusion `28.85 mm` | solve `0.019 / 0.040 ms`（**诚实归因**：无记忆局部差分在滞后 + 噪声 + 偏置下反而放大误差，差于 `PCC`）
+  - **`Recursive Koopman-MPC`**：overall **`18.89 mm`** | nominal **`9.57 mm`** | post-payload **`23.10 mm`** | occlusion **`18.66 mm`** | solve `1.048 / 1.366 ms`（500 拍零 `NaN`；三路接触检出均为 `9/0/tendon 1`；`world_model_precheck`: `safe_feasible=True ("OK")`, `unsafe_feasible=False ("TENDON_PULL_LIMIT")`）。
+
+### 战例 #28：待真机点火高风险预警台账（P0 采购 / P2.2 / P3 红灯清单）
+> 以下为尚未插板实测、但在下单或接线阶段一旦踩错就会烧硬件/白返工的高风险点，按优先级列账：
+
+1. **舵机电压选型红灯**：`Feetech STS3215` 必须买 **`12V / 30kg·cm`** 版，**严禁买 `7.4V / 19kg` 版**（插上 12V 电源当场冒烟烧毁）。
+2. **堵转电流与供电红灯**：单颗 `STS3215` 堵转电流约 **`2.7 A`**，4 颗最坏 **`10.8 A`**；必须配 **`12V 6A–10A`**（`5.5×2.1mm`）独立稳压电源，**严禁使用 USB 供电**。
+3. **微雪 `Bus Servo Adapter (A)` 跳线与反直觉接线红灯**：
+   - 输入 `9–12.6V`；跳线 **`B` = USB 模式**（插 PC/RDK X5 配舵机 ID `1–4`、`1Mbps` 8N1）；跳线 **`A` = UART 模式**（接 `STM32H723` 3.3V USART）；
+   - 官方 Wiki 标注为**直连（`TX→TX`, `RX→RX`）+ 必接共地 `GND`**，而非传统交叉；**到货务必先核对 PCB 丝印与原理图再上电**。
+4. **触觉传感器选型红灯**：`FSR402` 买带 **`LM358` 信号转换模块版**（约￥8–12/个），别买裸膜（约￥3/片，需自己焊分压电路，违背不卷电路红线）。可选末端 IMU：`MPU6050 GY-521`（约￥6）。
+5. **MCU 引脚与固件待合流清单**：
+   - `NUCLEO-H723ZG` 的 `FDCAN1` 占 `PD0/PD1`、`USART3` VCP 占 `PD8/PD9`，`1Mbps` 半双工舵机总线需另选空闲 Zio `USART`（如 `USART2`/`USART6`），确保单拍通信周期 `< 2.0 ms`（塞进 `10 ms` 100Hz 控制拍）；
+   - M 核 `MCUboot` 双区回滚分支 `feat/m1-2-mcuboot-dcache`（`3285439`）待合流实刷验证；`protocol v0.2.0` 待接入 `firmware-zephyr/src/main.c`；**A 核暂不上 OS 级双 RootFS**。
+6. **真机物理参数重标定预警**：触手物理样机到货后，必须在真实线绳摩擦、回程间隙与载荷下重新标定自由空间载荷基线系数及 Koopman-MPC 的 `r_abs` / `r_du` 正则权重（仿真参数不可直接照搬上真机）。
