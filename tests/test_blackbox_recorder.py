@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ops-agent"))
@@ -127,6 +128,183 @@ class BlackboxRecorderTests(unittest.TestCase):
                 self.assertFalse(th.is_alive())
             rec.close()
             self.assertEqual(errors, [])
+
+    def test_pre_checkpoint_persists_before_post_window_and_upgrades_to_complete(self) -> None:
+        """触发后不等 post_trigger_ms 到期，pre_frames 必须先落地为 pre_checkpoint 并最终升级为 complete。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_dir = Path(tmp)
+            rec = TriggeredBlackboxRecorder(
+                dump_dir,
+                BlackboxConfig(pre_trigger_ms=5_000, post_trigger_ms=10_000, max_memory_bytes=64 * 1024),
+            )
+            try:
+                rec.ingest(1000, "/tlm", b"pre_1")
+                rec.ingest(1010, "/tlm", b"pre_2")
+                inc_id = rec.trigger("SAFE_STOP", now_ms=1020)
+                self.assertIsNotNone(inc_id)
+                assert inc_id is not None
+
+                deadline = time.monotonic() + 2.0
+                while rec.stats()["checkpoint_dumps"] < 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(rec.stats()["checkpoint_dumps"], 1)
+                self.assertEqual(rec.stats()["completed_dumps"], 0)
+
+                cp_meta, cp_frames = load_incident(dump_dir, inc_id)
+                self.assertEqual(cp_meta["status"], "pre_checkpoint")
+                self.assertEqual(cp_meta["pre_count"], 2)
+                self.assertEqual(cp_meta["post_count"], 0)
+                self.assertEqual([fr.payload for fr in cp_frames], [b"pre_1", b"pre_2"])
+
+                rec.ingest(1100, "/tlm", b"post_1")
+                rec.flush_pending()
+
+                final_meta, final_frames = load_incident(dump_dir, inc_id)
+                self.assertEqual(final_meta["status"], "complete")
+                self.assertEqual(final_meta["pre_count"], 2)
+                self.assertEqual(final_meta["post_count"], 1)
+                self.assertEqual([fr.payload for fr in final_frames], [b"pre_1", b"pre_2", b"post_1"])
+                self.assertEqual(rec.stats()["completed_dumps"], 1)
+                self.assertEqual(list(dump_dir.glob(".*.tmp")), [])
+            finally:
+                rec.close()
+
+    def test_final_dump_supersedes_queued_checkpoint_under_tight_queue(self) -> None:
+        """max_pending_dumps=1 时，final 必须淘汰/覆盖排队中的 checkpoint，不得被误丢弃。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_dir = Path(tmp)
+            rec = TriggeredBlackboxRecorder(
+                dump_dir,
+                BlackboxConfig(pre_trigger_ms=5_000, post_trigger_ms=10_000, max_pending_dumps=1),
+            )
+            try:
+                rec.ingest(1000, "/tlm", b"pre_1")
+                inc_id = rec.trigger("SAFE_STOP", now_ms=1010)
+                self.assertIsNotNone(inc_id)
+                assert inc_id is not None
+                rec.ingest(1020, "/tlm", b"post_1")
+                rec.flush_pending()
+
+                stats = rec.stats()
+                self.assertEqual(stats["dropped_dumps"], 0)
+                self.assertEqual(stats["completed_dumps"], 1)
+                meta, frames = load_incident(dump_dir, inc_id)
+                self.assertEqual(meta["status"], "complete")
+                self.assertEqual([fr.payload for fr in frames], [b"pre_1", b"post_1"])
+            finally:
+                rec.close()
+
+    def test_atomic_write_calls_fsync_and_cleans_tmp_on_error(self) -> None:
+        """fsync=True 应调用 os.fsync，fsync=False 应跳过；os.replace 失败不得遗留 .tmp 或杀掉写盘线程。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_dir = Path(tmp)
+            with mock.patch("ops_agent.blackbox_recorder.os.fsync") as mock_fsync:
+                rec = TriggeredBlackboxRecorder(
+                    dump_dir,
+                    BlackboxConfig(
+                        pre_trigger_ms=1_000,
+                        post_trigger_ms=100,
+                        fsync=True,
+                        checkpoint_pre_on_trigger=False,
+                    ),
+                )
+                try:
+                    rec.ingest(100, "/tlm", b"a")
+                    rec.trigger("FSYNC_ON", now_ms=110)
+                    rec.flush_pending()
+                finally:
+                    rec.close()
+                self.assertGreaterEqual(mock_fsync.call_count, 2)
+
+            with mock.patch("ops_agent.blackbox_recorder.os.fsync") as mock_fsync_off:
+                rec_off = TriggeredBlackboxRecorder(
+                    dump_dir,
+                    BlackboxConfig(
+                        pre_trigger_ms=1_000,
+                        post_trigger_ms=100,
+                        fsync=False,
+                        checkpoint_pre_on_trigger=False,
+                    ),
+                )
+                try:
+                    rec_off.ingest(200, "/tlm", b"b")
+                    rec_off.trigger("FSYNC_OFF", now_ms=210)
+                    rec_off.flush_pending()
+                finally:
+                    rec_off.close()
+                self.assertEqual(mock_fsync_off.call_count, 0)
+
+            with mock.patch("ops_agent.blackbox_recorder.os.replace", side_effect=OSError("disk full")):
+                rec_err = TriggeredBlackboxRecorder(
+                    dump_dir,
+                    BlackboxConfig(
+                        pre_trigger_ms=1_000,
+                        post_trigger_ms=100,
+                        checkpoint_pre_on_trigger=False,
+                    ),
+                )
+                try:
+                    rec_err.ingest(300, "/tlm", b"c")
+                    rec_err.trigger("DISK_ERR", now_ms=310)
+                    rec_err.flush_pending()
+                    self.assertEqual(rec_err.stats()["failed_dumps"], 1)
+                    self.assertTrue(rec_err._worker.is_alive())
+                    self.assertEqual(list(dump_dir.glob(".*.tmp")), [])
+                finally:
+                    rec_err.close()
+
+    def test_worker_survives_unserializable_meta_and_never_deadlocks(self) -> None:
+        """不可序列化 meta 只计入 failed_dumps，写盘线程不崩溃，后续事故仍可正常落盘。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_dir = Path(tmp)
+            rec = TriggeredBlackboxRecorder(
+                dump_dir,
+                BlackboxConfig(pre_trigger_ms=1_000, post_trigger_ms=50, max_pending_dumps=1),
+            )
+            try:
+                rec.ingest(100, "/tlm", b"bad_pre")
+                rec.trigger("BAD_META", now_ms=110, meta={"bad": object()})
+                rec.flush_pending()
+                self.assertGreaterEqual(rec.stats()["failed_dumps"], 1)
+                self.assertTrue(rec._worker.is_alive())
+
+                rec.ingest(200, "/tlm", b"ok_pre")
+                ok_id = rec.trigger("GOOD_META", now_ms=210, meta={"ok": True})
+                assert ok_id is not None
+                rec.flush_pending()
+                meta, frames = load_incident(dump_dir, ok_id)
+                self.assertEqual(meta["status"], "complete")
+                self.assertEqual(meta["meta"], {"ok": True})
+                self.assertEqual([fr.payload for fr in frames], [b"bad_pre", b"ok_pre"])
+            finally:
+                rec.close()
+            self.assertFalse(rec._worker.is_alive())
+
+    def test_checkpoint_can_be_disabled_via_config(self) -> None:
+        """checkpoint_pre_on_trigger=False 时，触发后在窗口结束或 flush 前不得提前落盘。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_dir = Path(tmp)
+            rec = TriggeredBlackboxRecorder(
+                dump_dir,
+                BlackboxConfig(
+                    pre_trigger_ms=5_000,
+                    post_trigger_ms=10_000,
+                    checkpoint_pre_on_trigger=False,
+                ),
+            )
+            try:
+                rec.ingest(1000, "/tlm", b"pre_1")
+                inc_id = rec.trigger("NO_CP", now_ms=1010)
+                assert inc_id is not None
+                time.sleep(0.05)
+                self.assertEqual(rec.stats()["checkpoint_dumps"], 0)
+                self.assertEqual(list(dump_dir.glob("*.meta.json")), [])
+
+                rec.flush_pending()
+                meta, _ = load_incident(dump_dir, inc_id)
+                self.assertEqual(meta["status"], "complete")
+            finally:
+                rec.close()
 
 
 if __name__ == "__main__":

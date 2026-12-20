@@ -4,7 +4,7 @@
   - FW-P0-1: M 核看门狗 rx_uptime_ms > 0 门禁在 uptime=0 时永久绕过
   - FW-P0-2: K_THREAD_DEFINE 延时为 0 且 can_start() 早于 can_add_rx_filter_msgq() 导致抢跑
   - FW-P0-3: Zbus 栈结构体未初始化 + 忽略返回值导致 -EAGAIN 脏数据与 RMW 丢故障位
-  - GW-P0-1: TriggeredBlackboxRecorder 写盘线程崩溃后 flush_pending()/close() 永久死锁
+  - GW-P0-1: [FIXED] TriggeredBlackboxRecorder 写盘线程隔离异常，不再因坏 meta 崩溃导致 flush/close 死锁
   - GW-P0-2: MotionArbiter 同级同模式重入返回相同 lease_id 导致双调用方互相覆写
   - GW-P0-3: RTGatewayCore.step() 无锁 TOCTOU 穿透 M 核 SAFE_STOP 与 _tx_seq_id 竞态
   - INF-P0-1: docker-compose.rdkx5.yml 缺失 IPC_LOCK/memlock 且非实时容器配 host 网络
@@ -345,7 +345,7 @@ class P0DefectReproductionTests(unittest.TestCase):
         self.assertEqual(chan_safety.fsm_state, int(FsmState.ACTIVE))
 
     def test_gw_p0_1_blackbox_worker_crash_causes_flush_and_close_deadlock(self) -> None:
-        """GW-P0-1: 不可序列化 meta 砸死写盘线程，随后 flush_pending() 与 close() 均永久死锁。"""
+        """GW-P0-1（已修复回归守卫）：不可序列化 meta 只计 failed_dumps，不崩溃也不死锁 flush/close。"""
         caught: list[BaseException] = []
         orig_excepthook = threading.excepthook
 
@@ -360,26 +360,31 @@ class P0DefectReproductionTests(unittest.TestCase):
                     Path(tmp),
                     BlackboxConfig(pre_trigger_ms=100, post_trigger_ms=10, max_pending_dumps=1),
                 )
-                # 触发不可序列化 meta，使后台 _writer_loop 抛出 TypeError 崩溃退出
                 rec.trigger("CRASH_META", now_ms=100, meta={"bad": object()})
                 rec.flush_pending()
-                rec._worker.join(timeout=1.0)
-                self.assertFalse(rec._worker.is_alive())
-                self.assertTrue(any(isinstance(exc, TypeError) for exc in caught))
+                self.assertTrue(rec._worker.is_alive())
+                self.assertEqual(caught, [])
+                self.assertGreaterEqual(rec.stats()["failed_dumps"], 1)
 
-                # 写盘线程已死后，再填满队列（maxsize=1）并保留一个 _active
-                rec.trigger("FILL_1", now_ms=200)
-                rec.trigger("FILL_2", now_ms=300)  # 将 FILL_1 塞入 _dump_queue
+                # 后续合法事故仍可正常落盘，且 flush_pending()/close() 在超时内正常返回
+                rec.ingest(200, "/tlm", b"ok_after_err")
+                ok_id = rec.trigger("RECOVERY", now_ms=210, meta={"ok": True})
+                assert ok_id is not None
 
                 t_flush = threading.Thread(target=rec.flush_pending, daemon=True)
                 t_flush.start()
-                t_flush.join(timeout=0.25)
-                self.assertTrue(t_flush.is_alive(), "flush_pending() 应当在 _dump_queue.join() 永久阻塞")
+                t_flush.join(timeout=1.0)
+                self.assertFalse(t_flush.is_alive(), "flush_pending() 不应阻塞死锁")
+
+                meta, frames = load_incident(Path(tmp), ok_id)
+                self.assertEqual(meta["status"], "complete")
+                self.assertEqual([fr.payload for fr in frames], [b"ok_after_err"])
 
                 t_close = threading.Thread(target=rec.close, daemon=True)
                 t_close.start()
-                t_close.join(timeout=0.25)
-                self.assertTrue(t_close.is_alive(), "close() 应当在 _dump_queue.put(None) 永久阻塞")
+                t_close.join(timeout=1.0)
+                self.assertFalse(t_close.is_alive(), "close() 不应阻塞死锁")
+                self.assertFalse(rec._worker.is_alive())
         finally:
             threading.excepthook = orig_excepthook
 
