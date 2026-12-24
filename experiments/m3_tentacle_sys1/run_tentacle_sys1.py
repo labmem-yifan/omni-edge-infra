@@ -96,6 +96,35 @@ class TentacleSys1Runtime:
         with self._lock:
             return asdict(self._build_snapshot_locked())
 
+    def handle_simulate(self, xyz: list[float] | tuple[float, float, float]) -> dict[str, Any]:
+        if len(xyz) != 3:
+            raise ValueError("simulate xyz must have length 3")
+        target = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
+        with self._lock:
+            if self.brain.stage.value != "CLOSED_LOOP":
+                return {
+                    "feasible": False,
+                    "min_z_m": target[2],
+                    "max_radius_m": (target[0] ** 2 + target[1] ** 2) ** 0.5,
+                    "predicted_tip_seq": [],
+                    "reason": f"STAGE_NOT_READY({self.brain.stage.value})",
+                }
+            pos_m = self._last_tip.xyz_m if self._last_tip is not None else self.brain.mpc.neutral_pos_m
+            cur_abs = (
+                tuple(self._last_body.pos_vec[: self.brain.cfg.dof_count])
+                if (self._last_body is not None and len(self._last_body.pos_vec) >= self.brain.cfg.dof_count)
+                else self.brain.cfg.zero_pos
+            )
+            q_rel = tuple(float(cur_abs[i] - self.brain.cfg.zero_pos[i]) for i in range(3))
+            verdict = self.brain.mpc.rollout_check(pos_m, (0.0, 0.0, 0.0), q_rel, (0.0, 0.0, 0.0), target)
+            return {
+                "feasible": verdict.feasible,
+                "min_z_m": round(verdict.min_z_m, 4),
+                "max_radius_m": round(verdict.max_radius_m, 4),
+                "predicted_tip_seq": [list(p) for p in verdict.predicted_tip_seq],
+                "reason": verdict.reason,
+            }
+
     def handle_goal(self, xyz: list[float] | tuple[float, float, float], policy: str = "AVOID") -> dict[str, Any]:
         if len(xyz) != 3:
             raise ValueError("goal xyz must have length 3")
@@ -172,7 +201,9 @@ def make_http_handler(runtime: TentacleSys1Runtime) -> type[BaseHTTPRequestHandl
         def do_POST(self) -> None:
             try:
                 body = self._read_json()
-                if self.path == "/goal":
+                if self.path == "/simulate":
+                    self._send_json(HTTPStatus.OK, runtime.handle_simulate(body["xyz_m"]))
+                elif self.path == "/goal":
                     self._send_json(HTTPStatus.OK, runtime.handle_goal(body["xyz_m"], str(body.get("policy", "AVOID"))))
                 elif self.path == "/grasp":
                     self._send_json(

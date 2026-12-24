@@ -5,12 +5,22 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Sequence
 
 LIFT_DIM = 12
 ACT_DIM = 3
 PHI_DIM = LIFT_DIM + ACT_DIM
+
+
+@dataclass(frozen=True)
+class RolloutVerdict:
+    feasible: bool
+    min_z_m: float
+    max_radius_m: float
+    predicted_tip_seq: tuple[tuple[float, float, float], ...]
+    reason: str
 
 
 def _solve_linear(a_in: list[list[float]], b_in: list[float]) -> list[float]:
@@ -253,3 +263,57 @@ class RecursiveKoopmanMPC:
             delta = max(-self.max_step_q, min(self.max_step_q, raw - q_cur[c]))
             out.append(max(-self.scale_q, min(self.scale_q, q_cur[c] + delta)))
         return (out[0], out[1], out[2])
+
+    def rollout_check(
+        self,
+        pos_m: tuple[float, float, float],
+        vel_m_s: tuple[float, float, float],
+        q_cur: tuple[float, float, float],
+        dq_prev: tuple[float, float, float],
+        target_xyz: tuple[float, float, float],
+        *,
+        steps: int = 4,
+        min_z_m: float = 0.20,
+        max_z_m: float = 1.20,
+        max_radius_m: float = 0.35,
+    ) -> RolloutVerdict:
+        """执行前 Koopman 世界模型快速推演（严禁把越界/撞桌/盲区目标放行进 System 1）。"""
+        if not all(math.isfinite(v) for v in target_xyz):
+            return RolloutVerdict(False, 0.0, 0.0, (), "NON_FINITE_TARGET")
+        target_rad = math.hypot(target_xyz[0], target_xyz[1])
+        if target_xyz[2] < min_z_m:
+            return RolloutVerdict(False, target_xyz[2], target_rad, (), "NEAR_BLIND_OR_TABLE_RISK")
+        if target_xyz[2] > max_z_m:
+            return RolloutVerdict(False, target_xyz[2], target_rad, (), "TARGET_TOO_FAR")
+        if target_rad > max_radius_m:
+            return RolloutVerdict(False, target_xyz[2], target_rad, (), "WORKSPACE_RADIUS_EXCEEDED")
+
+        cur_p = pos_m
+        cur_v = vel_m_s
+        cur_q = q_cur
+        cur_dq = dq_prev
+        traj: list[tuple[float, float, float]] = []
+        min_z = cur_p[2]
+        max_r = math.hypot(cur_p[0], cur_p[1])
+
+        for _ in range(max(1, steps)):
+            cmd_q = self.compute_cmd(target_xyz, cur_p, cur_v, cur_q, cur_dq)
+            nxt_p = self.predict_next_tip(cur_p, cur_v, cur_q, cur_dq, cmd_q)
+            if not all(math.isfinite(v) for v in nxt_p):
+                return RolloutVerdict(False, min_z, max_r, tuple(traj), "ROLLOUT_DIVERGED")
+            traj.append(nxt_p)
+            r = math.hypot(nxt_p[0], nxt_p[1])
+            min_z = min(min_z, nxt_p[2])
+            max_r = max(max_r, r)
+            if nxt_p[2] < min_z_m:
+                return RolloutVerdict(False, min_z, max_r, tuple(traj), "PREDICTED_MIN_Z_VIOLATION")
+            if nxt_p[2] > max_z_m:
+                return RolloutVerdict(False, min_z, max_r, tuple(traj), "PREDICTED_MAX_Z_VIOLATION")
+            if r > max_radius_m:
+                return RolloutVerdict(False, min_z, max_r, tuple(traj), "PREDICTED_RADIUS_VIOLATION")
+            cur_v = tuple((nxt_p[i] - cur_p[i]) * 10.0 for i in range(3))
+            cur_dq = tuple(cmd_q[i] - cur_q[i] for i in range(3))
+            cur_p = nxt_p
+            cur_q = cmd_q
+
+        return RolloutVerdict(True, min_z, max_r, tuple(traj), "OK")

@@ -23,7 +23,7 @@ from .gateway_udp_client import (
     unpack_udp_chunk,
     unpack_udp_telemetry,
 )
-from .koopman_core import RecursiveKoopmanMPC
+from .koopman_core import RecursiveKoopmanMPC, RolloutVerdict
 from .self_babbling_brain import BabbleConfig, SelfBabblingBrain
 from .stereo_tip_tracker import (
     CameraIntrinsics,
@@ -58,6 +58,7 @@ __all__ = [
     "MotionCorrelatedBodyDiscoverer",
     "PosixSerialModbusBus",
     "RecursiveKoopmanMPC",
+    "RolloutVerdict",
     "SelfBabblingBrain",
     "Sen0705Config",
     "Sen0705Processor",
