@@ -40,6 +40,8 @@ typedef struct {
     uint16_t max_load_pm;
     uint16_t contact_load_pm;
     int16_t max_temp_dc;
+    uint16_t min_bus_mv;
+    uint16_t max_total_curr_ma;
     uint16_t move_speed_tps;
     uint32_t io_timeout_ms;
 } sts3215_adapter_cfg_t;

@@ -38,6 +38,7 @@ POS_MAX_TICKS = 4095
 POS_CENTER_TICKS = 2048
 SEAM_MARGIN_TICKS = 64
 MAX_NUDGE_DELTA = 200
+MAX_SAFE_SPEED_TPS = 1500
 
 
 def sts_checksum(body: bytes | bytearray) -> int:
@@ -208,7 +209,10 @@ class PosixSerialTransport(SerialTransport):
             readable, _, _ = self._select.select([self._fd], [], [], remain)
             if not readable:
                 break
-            chunk = os.read(self._fd, expected_max - len(buf))
+            try:
+                chunk = os.read(self._fd, expected_max - len(buf))
+            except BlockingIOError:
+                continue
             if not chunk:
                 break
             buf.extend(chunk)
@@ -260,8 +264,11 @@ class Win32SerialTransport(SerialTransport):
         ]
 
     def __init__(self, port: str, baudrate: int = DEFAULT_BAUD) -> None:
+        from ctypes import wintypes
+
         dev_path = port if port.startswith("\\\\.\\") else f"\\\\.\\{port}"
         self._k32 = ctypes.windll.kernel32
+        self._configure_win32_sigs(wintypes)
         self._handle = self._k32.CreateFileW(
             dev_path,
             self._GENERIC_READ | self._GENERIC_WRITE,
@@ -292,8 +299,38 @@ class Win32SerialTransport(SerialTransport):
         self._set_timeout_ms(20)
         self._purge()
 
+    def _configure_win32_sigs(self, wintypes: object) -> None:
+        """显式声明 64 位 Win32 API 签名，避免 CreateFileW HANDLE 被默认 c_int 截断。"""
+        k32 = self._k32
+        handle_t = ctypes.c_void_p
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, handle_t,
+        ]
+        k32.CreateFileW.restype = handle_t
+        k32.GetCommState.argtypes = [handle_t, ctypes.POINTER(self._DCB)]
+        k32.GetCommState.restype = wintypes.BOOL
+        k32.SetCommState.argtypes = [handle_t, ctypes.POINTER(self._DCB)]
+        k32.SetCommState.restype = wintypes.BOOL
+        k32.SetCommTimeouts.argtypes = [handle_t, ctypes.POINTER(self._COMMTIMEOUTS)]
+        k32.SetCommTimeouts.restype = wintypes.BOOL
+        k32.PurgeComm.argtypes = [handle_t, wintypes.DWORD]
+        k32.PurgeComm.restype = wintypes.BOOL
+        k32.WriteFile.argtypes = [
+            handle_t, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+        ]
+        k32.WriteFile.restype = wintypes.BOOL
+        k32.ReadFile.argtypes = [
+            handle_t, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+        ]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [handle_t]
+        k32.CloseHandle.restype = wintypes.BOOL
+
     def _set_timeout_ms(self, timeout_ms: int) -> None:
-        timeouts = self._COMMTIMEOUTS(10, 0, max(1, timeout_ms), 0, 50)
+        timeouts = self._COMMTIMEOUTS(5, 0, max(1, timeout_ms), 0, 50)
         self._k32.SetCommTimeouts(self._handle, ctypes.byref(timeouts))
 
     def _purge(self) -> None:
@@ -308,14 +345,25 @@ class Win32SerialTransport(SerialTransport):
             raise OSError("Serial WriteFile failed")
 
     def tx_rx(self, payload: bytes, expected_max: int, timeout_s: float) -> bytes:
-        self._set_timeout_ms(int(max(1.0, timeout_s * 1000.0)))
+        deadline = time.monotonic() + max(0.005, timeout_s)
         self.tx_only(payload)
-        buf = ctypes.create_string_buffer(expected_max)
-        read_n = ctypes.c_uint32(0)
-        ok = self._k32.ReadFile(self._handle, buf, expected_max, ctypes.byref(read_n), None)
-        if not ok:
-            return b""
-        return buf.raw[: read_n.value]
+        out = bytearray()
+        while len(out) < expected_max:
+            remain_ms = int((deadline - time.monotonic()) * 1000.0)
+            if remain_ms <= 0:
+                break
+            self._set_timeout_ms(remain_ms)
+            need = expected_max - len(out)
+            buf = ctypes.create_string_buffer(need)
+            read_n = ctypes.c_uint32(0)
+            ok = self._k32.ReadFile(self._handle, buf, need, ctypes.byref(read_n), None)
+            if not ok:
+                break
+            if read_n.value > 0:
+                out.extend(buf.raw[: read_n.value])
+            else:
+                break
+        return bytes(out)
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -499,17 +547,27 @@ def relax_all(bus: SerialTransport) -> None:
     bus.tx_only(pkt)
 
 
+def _validate_safe_speed(speed: int) -> None:
+    """飞特 ST3215 协议中 Goal Speed=0 代表取消限速全功率猛甩，工具层必须严禁 0 与超速值。"""
+    if not (1 <= speed <= MAX_SAFE_SPEED_TPS):
+        raise ValueError(f"Safety abort: speed must be in 1..{MAX_SAFE_SPEED_TPS} (0 means UNLIMITED!), got {speed}")
+
+
 def center_servos(bus: SerialTransport, ids: Sequence[int], speed: int = 400) -> list[ServoTelemetry]:
     if not ids:
         raise ValueError("ids must not be empty")
+    _validate_safe_speed(speed)
     for sid in ids:
         _ = read_telemetry(bus, sid)
-    bus.tx_only(encode_write_u8(BROADCAST_ID, REG_TORQUE_ENABLE, 1))
+    # 逐颗使能，严禁对 BROADCAST_ID 上力以免误激活未指定舵机
+    for sid in ids:
+        bus.tx_only(encode_write_u8(sid, REG_TORQUE_ENABLE, 1))
     bus.tx_only(encode_sync_write_pos(ids, [POS_CENTER_TICKS] * len(ids), [speed] * len(ids)))
     return [read_telemetry(bus, sid) for sid in ids]
 
 
 def safe_nudge(bus: SerialTransport, servo_id: int, delta: int, speed: int = 400) -> ServoTelemetry:
+    _validate_safe_speed(speed)
     if abs(delta) > MAX_NUDGE_DELTA:
         raise ValueError(f"Safety abort: |delta|={abs(delta)} exceeds max {MAX_NUDGE_DELTA} ticks")
     cur = read_telemetry(bus, servo_id)

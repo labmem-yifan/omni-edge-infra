@@ -56,6 +56,7 @@ static mcore_fsm_t g_fsm;
 static atomic_t m_can_tx_drop_cnt = ATOMIC_INIT(0);
 static atomic_t m_can_tx_err_cnt = ATOMIC_INIT(0);
 static atomic_t m_bad_crc_cnt = ATOMIC_INIT(0);
+static atomic_t m_zbus_pub_err_cnt = ATOMIC_INIT(0);
 
 static void can_tx_async_cb(const struct device *dev, int error, void *user_data)
 {
@@ -138,9 +139,13 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
             .fsm_state = g_fsm.fsm_state,
         };
         if (zbus_chan_pub(&chan_safety_state, &safety, K_MSEC(2)) != 0) {
-            atomic_inc(&m_can_tx_drop_cnt);
+            atomic_inc(&m_zbus_pub_err_cnt);
         }
 
+        /* STM32H7 FDCAN1 默认 TX FIFO 仅 3 槽：管理应答 0x302 必须最先入队，严禁被遥测帧挤丢 */
+        if (out.has_mgmt_rsp) {
+            send_fd_frame_async(OMNI_CAN_ID_SYS_MGMT_RSP, &out.mgmt_rsp, sizeof(out.mgmt_rsp));
+        }
         if (out.emit_v2_tlm) {
             send_fd_frame_async(OMNI_CAN_ID_TLM_ACTUATOR_FAST, &out.tlm_act, sizeof(out.tlm_act));
             send_fd_frame_async(OMNI_CAN_ID_TLM_SENSOR_SYNC, &out.tlm_sen, sizeof(out.tlm_sen));
@@ -148,16 +153,13 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
         if (out.emit_legacy_v1) {
             send_fd_frame_async(OMNI_CAN_ID_TLM_CHASSIS_FAST, &out.tlm_v1, sizeof(out.tlm_v1));
         }
-        if (out.has_mgmt_rsp) {
-            send_fd_frame_async(OMNI_CAN_ID_SYS_MGMT_RSP, &out.mgmt_rsp, sizeof(out.mgmt_rsp));
-        }
 
         ctrl_ticks++;
         if ((ctrl_ticks % 100U) == 0U) {
-            LOG_INF("ctrl 100Hz: ticks=%u fsm=%u veto=0x%04x hs=%u tx_drop=%ld tx_err=%ld bad_crc=%ld",
+            LOG_INF("ctrl 100Hz: ticks=%u fsm=%u veto=0x%04x hs=%u tx_drop=%ld tx_err=%ld zbus_err=%ld bad_crc=%ld",
                     ctrl_ticks, g_fsm.fsm_state, g_fsm.veto_mask, g_fsm.handshake_ok ? 1U : 0U,
                     (long)atomic_get(&m_can_tx_drop_cnt), (long)atomic_get(&m_can_tx_err_cnt),
-                    (long)atomic_get(&m_bad_crc_cnt));
+                    (long)atomic_get(&m_zbus_pub_err_cnt), (long)atomic_get(&m_bad_crc_cnt));
 #if DT_NODE_HAS_STATUS(DT_ALIAS(led0), okay)
             if (status_led_green_ready) {
                 led_state = !led_state;
@@ -170,6 +172,10 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
         int64_t sleep_ms = next_tick - k_uptime_get();
         if (sleep_ms > 0) {
             k_msleep((int32_t)sleep_ms);
+        } else {
+            /* 若单拍超期，立刻重同步绝对节拍并主动让出 CPU，杜绝永久追赶饿死 bus_tid */
+            next_tick = k_uptime_get();
+            k_yield();
         }
     }
 }
@@ -203,9 +209,13 @@ static void bus_thread_fn(void *p1, void *p2, void *p3)
     }
 }
 
-/* 静态挂起创建（delay=K_FOREVER）：初始化完成前严禁抢跑（修复 FW-P0-2） */
-K_THREAD_DEFINE(ctrl_tid, 3072, ctrl_thread_fn, NULL, NULL, NULL, 2, 0, K_FOREVER);
-K_THREAD_DEFINE(bus_tid, 2048, bus_thread_fn, NULL, NULL, NULL, 3, 0, K_FOREVER);
+/* 静态栈 + k_thread_create(..., K_FOREVER) 挂起创建：兼容 Zephyr 3.x/4.x 类型契约（修复 P0-1 / FW-P0-2） */
+K_THREAD_STACK_DEFINE(ctrl_stack, 3072);
+K_THREAD_STACK_DEFINE(bus_stack, 2048);
+static struct k_thread ctrl_thread_data;
+static struct k_thread bus_thread_data;
+static k_tid_t ctrl_tid;
+static k_tid_t bus_tid;
 
 static int init_body_backend(omni_body_adapter_ops_t *out_ops)
 {
@@ -285,6 +295,16 @@ int main(void)
         return -5;
     }
 
+    bus_tid = k_thread_create(
+        &bus_thread_data, bus_stack, K_THREAD_STACK_SIZEOF(bus_stack),
+        bus_thread_fn, NULL, NULL, NULL, 3, 0, K_FOREVER);
+    ctrl_tid = k_thread_create(
+        &ctrl_thread_data, ctrl_stack, K_THREAD_STACK_SIZEOF(ctrl_stack),
+        ctrl_thread_fn, NULL, NULL, NULL, 2, 0, K_FOREVER);
+#if defined(CONFIG_THREAD_NAME)
+    (void)k_thread_name_set(bus_tid, "omni_bus");
+    (void)k_thread_name_set(ctrl_tid, "omni_ctrl");
+#endif
     k_thread_start(bus_tid);
     k_thread_start(ctrl_tid);
     LOG_INF("omni-edge-infra M-core v0.2.0 booted (emb=%u, dof=%u, watchdog=%dms)",

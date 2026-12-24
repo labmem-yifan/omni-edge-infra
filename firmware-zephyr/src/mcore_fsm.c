@@ -127,6 +127,8 @@ int mcore_fsm_ingest_can_rx(
         inbox->v2_active = true;
         inbox->req_state = pkt.req_state;
         inbox->exec_mode = pkt.exec_mode;
+        inbox->cmd_embodiment_id = pkt.embodiment_id;
+        inbox->cmd_ctrl_space = pkt.ctrl_space;
         inbox->cmd_dof_count = pkt.dof_count;
         memcpy(inbox->cmd_vec, pkt.cmd_vec, sizeof(inbox->cmd_vec));
         return 0;
@@ -250,9 +252,9 @@ void mcore_fsm_step(
         fsm->fsm_state = (uint8_t)OMNI_FSM_STATE_IDLE_LOCKED;
     }
 
-    /* 2. 看门狗裁决（根治 FW-P0-1：使用显式 hb_seen，首帧在 uptime==0 到达也正常监控） */
+    /* 2. 看门狗裁决（根治 FW-P0-1：显式 hb_seen；CLEAR_FAULT 不再强行跳过过期心跳检查） */
     bool watchdog_ok = true;
-    if (!clearing_this_tick && inbox->hb_seen && (now_ms - inbox->last_hb_ms) > (int64_t)OMNI_WATCHDOG_TIMEOUT_MS) {
+    if (inbox->hb_seen && (now_ms - inbox->last_hb_ms) > (int64_t)OMNI_WATCHDOG_TIMEOUT_MS) {
         watchdog_ok = false;
     }
 
@@ -267,9 +269,22 @@ void mcore_fsm_step(
 
     int16_t cmd_vec[OMNI_MAX_DOF] = {0};
     uint8_t cmd_dof = fsm->cage.manifest.dof_count;
-    if (inbox->v2_active && desired_fsm == (uint8_t)OMNI_FSM_STATE_ACTIVE) {
-        memcpy(cmd_vec, inbox->cmd_vec, sizeof(cmd_vec));
-        cmd_dof = inbox->cmd_dof_count;
+    uint16_t extra_veto = 0U;
+    if (desired_fsm == (uint8_t)OMNI_FSM_STATE_ACTIVE) {
+        if (inbox->v2_active) {
+            if (inbox->cmd_embodiment_id != fsm->cage.manifest.embodiment_id ||
+                inbox->cmd_ctrl_space != fsm->cage.manifest.ctrl_space) {
+                extra_veto |= (uint16_t)OMNI_SAFETY_VETO_DOF_MISMATCH;
+                desired_fsm = (uint8_t)OMNI_FSM_STATE_SAFE_STOP;
+            } else {
+                memcpy(cmd_vec, inbox->cmd_vec, sizeof(cmd_vec));
+                cmd_dof = inbox->cmd_dof_count;
+            }
+        } else if (fsm->cage.manifest.embodiment_id != (uint8_t)OMNI_EMBODIMENT_TYPE_DIFF_CHASSIS_2DOF) {
+            /* 非差速底盘本体严禁被旧版 0x101（全零位置）误驱进入 ACTIVE */
+            extra_veto |= (uint16_t)OMNI_SAFETY_VETO_DOF_MISMATCH;
+            desired_fsm = (uint8_t)OMNI_FSM_STATE_SAFE_STOP;
+        }
     }
 
     int16_t safe_vec[OMNI_MAX_DOF] = {0};
@@ -277,15 +292,23 @@ void mcore_fsm_step(
     memset(&body_state, 0, sizeof(body_state));
     uint16_t veto = 0U;
 
-    /* 未握手且仍处 IDLE_LOCKED 时仅保持软卸力等待握手，不误锁 VERSION_MISMATCH；若企图 ACTIVE 则铁笼立刻否决 */
+    /* 未握手且仍处 IDLE_LOCKED 时：照常读取真实零位/电压/温度遥测，卸力仅开机与 1Hz 补发，杜绝 200Hz 刷爆串口 */
     if (!fsm->handshake_ok && desired_fsm != (uint8_t)OMNI_FSM_STATE_ACTIVE && !clearing_this_tick) {
-        veto = fsm->veto_mask;
+        veto = (uint16_t)(fsm->veto_mask | extra_veto);
         if (!watchdog_ok) {
             veto |= (uint16_t)OMNI_SAFETY_VETO_HEARTBEAT_TIMEOUT;
         }
-        if (fsm->cage.ops.body_emergency_stop != NULL) {
-            fsm->cage.ops.body_emergency_stop();
+        if (fsm->cage.ops.body_read_state != NULL &&
+            fsm->cage.ops.body_read_state(&body_state, fsm->cage.manifest.dof_count) != 0) {
+            veto |= (uint16_t)OMNI_SAFETY_VETO_ESTOP_HW;
         }
+        if (!fsm->boot_relax_sent || (fsm->idle_relax_div % 100U) == 0U) {
+            if (fsm->cage.ops.body_emergency_stop != NULL) {
+                fsm->cage.ops.body_emergency_stop();
+            }
+            fsm->boot_relax_sent = true;
+        }
+        fsm->idle_relax_div++;
         fsm->veto_mask = veto;
         fsm->fsm_state = (veto != 0U) ? (uint8_t)OMNI_FSM_STATE_SAFE_STOP : (uint8_t)OMNI_FSM_STATE_IDLE_LOCKED;
     } else {
@@ -298,6 +321,8 @@ void mcore_fsm_step(
             cmd_dof,
             safe_vec,
             &body_state);
+        veto |= extra_veto;
+        fsm->cage.latched_veto_bits |= extra_veto;
         fsm->veto_mask = veto;
         if (veto != 0U) {
             fsm->fsm_state = (uint8_t)OMNI_FSM_STATE_SAFE_STOP;

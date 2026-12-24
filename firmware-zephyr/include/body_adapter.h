@@ -32,6 +32,8 @@ typedef struct {
     int16_t max_delta_per_tick[OMNI_MAX_DOF];
     uint16_t max_load_pm;
     int16_t max_temp_dc;
+    uint16_t min_bus_mv;         /* 0 表示不启用欠压否决；真机 12V 舵机默认 9500mV */
+    uint16_t max_total_curr_ma;  /* 0 表示不启用过流否决；12V 5A 电源默认 4500mA */
 } omni_body_manifest_t;
 
 typedef struct {

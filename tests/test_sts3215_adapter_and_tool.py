@@ -34,9 +34,11 @@ typedef struct {
     uint8_t temp_c[3];
     uint16_t curr_raw[3];
     uint8_t err_byte[3];
+    uint8_t mode_reg[3];
     bool inject_echo;
     bool inject_bad_cksum;
     bool inject_timeout;
+    int inject_transient_bad_once;
     bool inject_imu_fail;
     int relax_count;
     int arm_count;
@@ -104,10 +106,28 @@ static int mock_tx_rx(
         return -1;
     }
     assert(tx_len == 8U && tx[4] == STS3215_INSTR_READ);
-    assert(tx[5] == STS3215_TLM_START_ADDR && tx[6] == STS3215_TLM_LEN);
     const uint8_t sid = tx[2];
     assert(sid >= 1U && sid <= 3U);
     const size_t idx = (size_t)(sid - 1U);
+
+    if (tx[5] == STS3215_REG_MODE && tx[6] == 1U) {
+        size_t off = 0U;
+        if (b->inject_echo) {
+            memcpy(rx, tx, tx_len);
+            off = tx_len;
+        }
+        rx[off + 0U] = 0xFFU;
+        rx[off + 1U] = 0xFFU;
+        rx[off + 2U] = sid;
+        rx[off + 3U] = 3U;
+        rx[off + 4U] = 0U;
+        rx[off + 5U] = b->mode_reg[idx];
+        rx[off + 6U] = sts3215_checksum(&rx[off + 2U], 4U);
+        *rx_len = off + 7U;
+        return 0;
+    }
+
+    assert(tx[5] == STS3215_TLM_START_ADDR && tx[6] == STS3215_TLM_LEN);
 
     size_t off = 0U;
     if (b->inject_echo) {
@@ -135,6 +155,9 @@ static int mock_tx_rx(
     uint8_t cksum = sts3215_checksum(&rx[off + 2U], 3U + STS3215_TLM_LEN);
     if (b->inject_bad_cksum) {
         cksum ^= 0x5AU;
+    } else if (b->inject_transient_bad_once > 0) {
+        b->inject_transient_bad_once--;
+        cksum ^= 0x33U;
     }
     rx[off + rsp_len - 1U] = cksum;
     *rx_len = off + rsp_len;
@@ -197,30 +220,44 @@ int main(void)
     assert(omni_sts3215_adapter_get_zero_pos(zeros) == 0);
     assert(zeros[0] == 1900 && zeros[1] == 2048 && zeros[2] == 2200);
 
-    /* 2. 越界指令裁剪 + 单拍限速（绝不靠近 0/4095） + SYNC_WRITE 字节校验 */
+    /* 2. 越界指令裁剪 + 单拍限速（10 ticks/拍 匹配 move_speed_tps） + SYNC_WRITE 字节校验 */
     int16_t raw[OMNI_MAX_DOF] = {9999, -500, 2200};
     int16_t safe[OMNI_MAX_DOF] = {0};
     omni_body_state_t state;
     uint16_t veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
     assert(veto == 0U);
-    assert(safe[0] == 1925 && safe[1] == 2023 && safe[2] == 2200);
+    assert(safe[0] == 1910 && safe[1] == 2038 && safe[2] == 2200);
     assert(bus.arm_count == 1 && bus.sync_write_count == 1);
-    assert(bus.last_goal[0] == 1925U && bus.last_goal[1] == 2023U && bus.last_goal[2] == 2200U);
+    assert(bus.last_goal[0] == 1910U && bus.last_goal[1] == 2038U && bus.last_goal[2] == 2200U);
     assert(state.bus_mv == 12000U);
     assert(state.total_curr_ma == 390U);
     assert(state.sensor_mask == (OMNI_SENSOR_MASK_ACTUATORS_3DOF | OMNI_SENSOR_MASK_IMU_OK));
     assert(state.imu_accel_mg[2] == 998);
 
-    /* 3. IMU 掉线优雅降级：不得触发急停，主执行器保持在线且 IMU_OK 位清零 */
+    /* 3. IMU 掉线优雅降级 + 1 次瞬态 EMI 坏校验重试成功不触发急停 */
     bus.inject_imu_fail = true;
+    bus.inject_transient_bad_once = 1;
     int prev_relax = bus.relax_count;
     veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
     assert(veto == 0U);
     assert(bus.relax_count == prev_relax);
     assert((state.sensor_mask & OMNI_SENSOR_MASK_ACTUATORS_3DOF) == OMNI_SENSOR_MASK_ACTUATORS_3DOF);
     assert((state.sensor_mask & OMNI_SENSOR_MASK_IMU_OK) == 0U);
-    assert(safe[0] == 1950 && safe[1] == 1998 && safe[2] == 2200);
+    assert(safe[0] == 1920 && safe[1] == 2028 && safe[2] == 2200);
     bus.inject_imu_fail = false;
+
+    /* 3b. 卸力后被外力拽出窗口再上力：必须从实测位置按 10 ticks/拍 平滑拉回 */
+    omni_cage_clear_latched_veto(&cage);
+    bus.pos[0] = 2250U;
+    veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
+    assert(veto == 0U);
+    assert(safe[0] == 2240);
+
+    /* 3c. 轮式模式 (Reg 33 != 0) 必须在上电 init 拒绝 */
+    reset_mock(&bus);
+    bus.mode_reg[1] = 1U;
+    assert(omni_sts3215_adapter_configure(&cfg, &io, &bus) == 0);
+    assert(omni_cage_init(&cage, &ops) < 0);
 
     /* 4. 0/4095 接缝禁区：init 必须拒绝上电使能 */
     reset_mock(&bus);
@@ -264,6 +301,23 @@ int main(void)
     bus.temp_c[2] = 62U;
     veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
     assert((veto & OMNI_SAFETY_VETO_SERVO_OVERTEMP) != 0U);
+    assert(bus.relax_count == 2);
+
+    /* 7. 欠压 (<9.5V) 与总过流 (>4.5A) 必须锁存并软卸力 */
+    reset_mock(&bus);
+    assert(omni_sts3215_adapter_configure(&cfg, &io, &bus) == 0);
+    assert(omni_cage_init(&cage, &ops) == 0);
+    bus.volt_raw[0] = 90U;
+    veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
+    assert((veto & OMNI_SAFETY_VETO_UNDERVOLTAGE) != 0U);
+    assert(bus.relax_count == 2);
+
+    reset_mock(&bus);
+    assert(omni_sts3215_adapter_configure(&cfg, &io, &bus) == 0);
+    assert(omni_cage_init(&cage, &ops) == 0);
+    bus.curr_raw[0] = 300U; bus.curr_raw[1] = 300U; bus.curr_raw[2] = 300U; /* 5850 mA */
+    veto = omni_cage_step(&cage, true, true, OMNI_FSM_STATE_ACTIVE, raw, 3U, safe, &state);
+    assert((veto & OMNI_SAFETY_VETO_OVERCURRENT) != 0U);
     assert(bus.relax_count == 2);
 
     puts("C11_STS3215_ADAPTER_OK");
@@ -370,6 +424,19 @@ class Sts3215AdapterAndToolTests(unittest.TestCase):
         bus_locked.tx_only(sts3215_tool.encode_write_u8(1, sts3215_tool.REG_ID, 5))
         self.assertEqual(bus_locked.id_change_blocked, 1)
         self.assertIn(1, bus_locked.servos)
+
+        # 7. speed=0（满速暴冲）与超速必须被 center_servos / safe_nudge 硬拦截
+        for bad_speed in (0, -10, 2000):
+            with self.assertRaises(ValueError):
+                sts3215_tool.center_servos(bus_locked, [1], speed=bad_speed)
+            with self.assertRaises(ValueError):
+                sts3215_tool.safe_nudge(bus_locked, 1, 20, speed=bad_speed)
+
+        # 8. center_servos 必须逐 ID 上力，严禁对 BROADCAST_ID (0xFE) 上力
+        bus_two = sts3215_tool.InMemoryMockBus(initial_ids=(1, 2))
+        sts3215_tool.center_servos(bus_two, [1], speed=400)
+        self.assertEqual(bus_two.servos[1].torque_en, 1)
+        self.assertEqual(bus_two.servos[2].torque_en, 0)
 
 
 if __name__ == "__main__":

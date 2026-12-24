@@ -203,6 +203,9 @@ int sts3215_parse_status_frame(
 
         const size_t param_len = (size_t)frame_len - 2U;
         if (param_len > max_params || (param_len > 0U && out_params == NULL)) {
+            if (out_consumed != NULL) {
+                *out_consumed = start + total;
+            }
             return -3;
         }
         *out_err = buf[start + 4U];

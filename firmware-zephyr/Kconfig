@@ -10,6 +10,7 @@ config OMNI_BODY_TENTACLE_SIM
 config OMNI_BODY_TENTACLE_STS3215
     bool "3-DOF physical Feetech STS3215/ST3215 tentacle + optional BMI160 IMU"
     depends on SERIAL
+    select UART_INTERRUPT_DRIVEN
 
 endchoice
 

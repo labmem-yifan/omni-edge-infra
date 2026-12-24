@@ -1,5 +1,6 @@
 /*
- * 3-DOF 飞特 STS3215 物理触手 Body Adapter 实现（纯 C11，零动态分配、零阻塞死等）。
+ * 3-DOF 飞特 STS3215 物理触手 Body Adapter 实现（纯 C11，零动态分配）。
+ * 依赖底层板级 HAL（zephyr_sts3215_bus.c）提供有界超时的 UART 中断缓冲与非阻塞 IMU 快照。
  */
 #include "body_adapter_sts3215.h"
 #include "sts3215_proto.h"
@@ -26,12 +27,14 @@ sts3215_adapter_cfg_t sts3215_adapter_default_cfg(void)
     cfg.safe_release_ticks = 250;
     cfg.safe_pull_ticks = 250;
     cfg.seam_margin_ticks = 64;
-    cfg.max_delta_per_tick = 25;
+    cfg.max_delta_per_tick = 10;     /* 100Hz * 10 = 1000 ticks/s，匹配 move_speed_tps 防积分超前 */
     cfg.max_load_pm = 700U;
     cfg.contact_load_pm = 350U;
     cfg.max_temp_dc = 600;
-    cfg.move_speed_tps = 800U;
-    cfg.io_timeout_ms = 3U;
+    cfg.min_bus_mv = 9500U;          /* 12V 舵机欠压红线 9.5V */
+    cfg.max_total_curr_ma = 4500U;   /* 12V 5A 电源适配器过流红线 4.5A */
+    cfg.move_speed_tps = 1000U;
+    cfg.io_timeout_ms = 2U;
     return cfg;
 }
 
@@ -76,7 +79,49 @@ int omni_sts3215_adapter_configure(
     return 0;
 }
 
-static int read_single_servo_tlm(uint8_t id, sts3215_telemetry_t *out_tlm)
+static int read_single_reg_u8_once(uint8_t id, uint8_t reg, uint8_t *out_val)
+{
+    uint8_t tx[8];
+    uint8_t rx[64];
+    size_t rx_len = 0U;
+
+    int tx_n = sts3215_encode_read(id, reg, 1U, tx, sizeof(tx));
+    if (tx_n <= 0) {
+        return -1;
+    }
+    if (g_sts.bus.uart_tx_rx(g_sts.ctx, tx, (size_t)tx_n, rx, sizeof(rx), &rx_len, g_sts.cfg.io_timeout_ms) != 0) {
+        return -2;
+    }
+    if (rx_len == 0U || rx_len > sizeof(rx)) {
+        return -3;
+    }
+
+    size_t offset = 0U;
+    if (rx_len >= (size_t)tx_n && memcmp(rx, tx, (size_t)tx_n) == 0) {
+        offset = (size_t)tx_n;
+    }
+    while (offset < rx_len) {
+        uint8_t err = 0U;
+        uint8_t param = 0U;
+        size_t param_len = 0U;
+        size_t consumed = 0U;
+        int rc = sts3215_parse_status_frame(&rx[offset], rx_len - offset, id, &err, &param, 1U, &param_len, &consumed);
+        if (rc == 0 && param_len == 1U) {
+            if (err != 0U) {
+                return -5;
+            }
+            *out_val = param;
+            return 0;
+        }
+        if (consumed == 0U) {
+            break;
+        }
+        offset += consumed;
+    }
+    return -4;
+}
+
+static int read_single_servo_tlm_once(uint8_t id, sts3215_telemetry_t *out_tlm)
 {
     uint8_t tx[8];
     uint8_t rx[64];
@@ -117,9 +162,23 @@ static int read_single_servo_tlm(uint8_t id, sts3215_telemetry_t *out_tlm)
             offset += (consumed > 0U) ? consumed : 1U;
             continue;
         }
+        if (rc == -3 && consumed > 0U) {
+            offset += consumed;
+            continue;
+        }
         return -4;
     }
     return -4;
+}
+
+static int read_single_servo_tlm(uint8_t id, sts3215_telemetry_t *out_tlm)
+{
+    /* 1Mbps 杜邦线偶发 1bit EMI 噪声时允许同拍立即重试 1 次；硬件真失联或错误位仍立刻返回失败 */
+    int rc = read_single_servo_tlm_once(id, out_tlm);
+    if (rc == 0 || rc == -5) {
+        return rc;
+    }
+    return read_single_servo_tlm_once(id, out_tlm);
 }
 
 static int sts_body_init(omni_body_manifest_t *out_manifest)
@@ -135,6 +194,11 @@ static int sts_body_init(omni_body_manifest_t *out_manifest)
     const int32_t max_allowed = (int32_t)STS3215_POS_MAX_TICKS - (int32_t)g_sts.cfg.seam_margin_ticks;
 
     for (uint8_t i = 0U; i < OMNI_STS3215_DOF; ++i) {
+        /* 强制校验 Reg 33 == 0（位置伺服模式），防止舵机误留轮式速度模式上电失控狂转 */
+        uint8_t mode = 0xFFU;
+        if (read_single_reg_u8_once(g_sts.cfg.servo_ids[i], STS3215_REG_MODE, &mode) != 0 || mode != 0U) {
+            return -5;
+        }
         sts3215_telemetry_t tlm;
         if (read_single_servo_tlm(g_sts.cfg.servo_ids[i], &tlm) != 0) {
             return -2;
@@ -169,6 +233,8 @@ static int sts_body_init(omni_body_manifest_t *out_manifest)
     out_manifest->tactile_channels = 0U; /* SEN0705 接在 RDK X5 USB-TTL 侧 */
     out_manifest->max_load_pm = g_sts.cfg.max_load_pm;
     out_manifest->max_temp_dc = g_sts.cfg.max_temp_dc;
+    out_manifest->min_bus_mv = g_sts.cfg.min_bus_mv;
+    out_manifest->max_total_curr_ma = g_sts.cfg.max_total_curr_ma;
     g_sts.initialized = true;
     return 0;
 }
@@ -230,6 +296,11 @@ static int sts_body_read_state(omni_body_state_t *out_state, uint8_t dof_count)
     int16_t max_temp_dc = -32768;
 
     for (uint8_t i = 0U; i < OMNI_STS3215_DOF; ++i) {
+        /* 强制校验 Reg 33 == 0（位置伺服模式），防止舵机误留轮式速度模式上电失控狂转 */
+        uint8_t mode = 0xFFU;
+        if (read_single_reg_u8_once(g_sts.cfg.servo_ids[i], STS3215_REG_MODE, &mode) != 0 || mode != 0U) {
+            return -5;
+        }
         sts3215_telemetry_t tlm;
         if (read_single_servo_tlm(g_sts.cfg.servo_ids[i], &tlm) != 0) {
             return -2;

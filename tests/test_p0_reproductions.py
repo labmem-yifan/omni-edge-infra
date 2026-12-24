@@ -145,21 +145,21 @@ class P0DefectReproductionTests(unittest.TestCase):
         self.assertTrue(hb_seen and (201 - last_hb_ms) > WATCHDOG_TIMEOUT_MS)
 
     def test_fw_p0_2_eager_thread_start_and_filter_ordering(self) -> None:
-        """FW-P0-2（已修复回归守卫）：挂起建线程 + 先挂过滤器再 can_start + 失败亮红灯不启动线程。"""
+        """FW-P0-2（已修复回归守卫）：静态栈+k_thread_create(K_FOREVER) + 先挂过滤器再 can_start + 0x302 优先发送。"""
         main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
-        self.assertRegex(
-            main_c,
-            r"K_THREAD_DEFINE\(\s*ctrl_tid\s*,\s*\d+\s*,\s*ctrl_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*2\s*,\s*0\s*,\s*K_FOREVER\s*\)",
-        )
-        self.assertRegex(
-            main_c,
-            r"K_THREAD_DEFINE\(\s*bus_tid\s*,\s*\d+\s*,\s*bus_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*3\s*,\s*0\s*,\s*K_FOREVER\s*\)",
-        )
+        self.assertIn("K_THREAD_STACK_DEFINE(ctrl_stack,", main_c)
+        self.assertIn("K_THREAD_STACK_DEFINE(bus_stack,", main_c)
+        self.assertNotIn("K_THREAD_DEFINE(", main_c)
         main_body = check_all._strip_c_comments(main_c[main_c.index("int main(void)") :])
         self.assertLess(main_body.index("can_add_rx_filter_msgq("), main_body.index("can_start("))
-        self.assertLess(main_body.index("mcore_fsm_init("), main_body.index("k_thread_start(bus_tid)"))
+        self.assertLess(main_body.index("mcore_fsm_init("), main_body.index("k_thread_create("))
+        self.assertLess(main_body.index("k_thread_create("), main_body.index("k_thread_start(bus_tid)"))
         self.assertLess(main_body.index("k_thread_start(bus_tid)"), main_body.index("k_thread_start(ctrl_tid)"))
         self.assertIn("set_fault_led(true);", main_body)
+        # 3 槽 FDCAN1 TX FIFO：0x302 管理应答必须排在 0x211/0x212 遥测之前发送
+        ctrl_body = check_all._strip_c_comments(main_c[main_c.index("static void ctrl_thread_fn(") : main_c.index("static void bus_thread_fn(")])
+        self.assertLess(ctrl_body.index("OMNI_CAN_ID_SYS_MGMT_RSP"), ctrl_body.index("OMNI_CAN_ID_TLM_ACTUATOR_FAST"))
+        self.assertIn("k_yield();", ctrl_body)
 
     def test_fw_p0_3_uninitialized_zbus_stack_garbage_and_rmw_veto_wipe(self) -> None:
         """FW-P0-3（已修复回归守卫）：栈变量零初始化 + 检查 zbus_chan_read 返回值 + 单写者隔离。"""
@@ -170,7 +170,7 @@ class P0DefectReproductionTests(unittest.TestCase):
 
         # 验证 bus_thread_fn 严禁向 chan_safety_state 发布（严格单写者）
         bus_start = main_c.index("static void bus_thread_fn(")
-        bus_end = main_c.index("K_THREAD_DEFINE(", bus_start)
+        bus_end = main_c.index("K_THREAD_STACK_DEFINE(", bus_start)
         bus_body = main_c[bus_start:bus_end]
         self.assertNotIn("chan_safety_state", bus_body)
 

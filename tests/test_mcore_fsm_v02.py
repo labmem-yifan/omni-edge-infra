@@ -87,6 +87,12 @@ static int bus_tx_rx(
     }
     const uint8_t sid = tx[2];
     const size_t idx = (size_t)(sid - 1U);
+    if (tx[5] == STS3215_REG_MODE && tx[6] == 1U) {
+        rx[0] = 0xFFU; rx[1] = 0xFFU; rx[2] = sid; rx[3] = 3U; rx[4] = 0U; rx[5] = 0U;
+        rx[6] = sts3215_checksum(&rx[2], 4U);
+        *rx_len = 7U;
+        return 0;
+    }
     uint8_t params[STS3215_TLM_LEN] = {0};
     wr16(&params[0], b->pos[idx]);
     wr16(&params[4], b->load_pm[idx]);
@@ -317,17 +323,20 @@ class McoreFsmV02CrossLangTests(unittest.TestCase):
             ).pack().hex()
 
             script = [
+                # Step -1: 未握手 IDLE_LOCKED 仍须上报真实零位与电压，且不每拍刷卸力
+                "STEP 0",
+                "STEP 10",
                 # Step 0: 未握手试图进 ACTIVE -> VERSION_MISMATCH 拒启
                 f"RX 111 0 {_mk_cmd(1, int(FsmState.ACTIVE))}",
-                "STEP 0",
+                "STEP 12",
                 # Step 1: 坏 CRC 不喂狗
                 f"RX 111 5 {bad_crc_cmd.hex()}",
                 # Step 2: 错误 DOF 握手 -> accepted=0, DOF_MISMATCH
                 f"RX 301 10 {hs_bad_dof}",
-                "STEP 10",
+                "STEP 14",
                 # Step 3: 错误 wire_hash 握手 -> accepted=0, VERSION_MISMATCH
                 f"RX 301 15 {hs_bad_hash}",
-                "STEP 15",
+                "STEP 16",
                 # Step 4: 合法握手 -> accepted=1（Python BodyManifestRsp 逐字节解包核验）
                 f"RX 301 20 {hs_ok}",
                 "STEP 20",
@@ -335,29 +344,34 @@ class McoreFsmV02CrossLangTests(unittest.TestCase):
                 f"RX 301 25 {clear_req}",
                 "STEP 25",
                 # Step 6: 新 seq_id=2 ACTIVE 正常进入并驱舵机 + 0x211/0x212 同拍对齐
-                f"RX 111 0 {_mk_cmd(2, int(FsmState.ACTIVE), 2020)}",
-                "STEP 10",
+                f"RX 111 26 {_mk_cmd(2, int(FsmState.ACTIVE), 2020)}",
+                "STEP 30",
                 # Step 7: IMU 瞬断 -> 保持 ACTIVE，0x212 IMU_OK 清零
                 "IMU 1",
-                f"RX 111 20 {_mk_cmd(3, int(FsmState.ACTIVE), 2020)}",
-                "STEP 20",
+                f"RX 111 35 {_mk_cmd(3, int(FsmState.ACTIVE), 2020)}",
+                "STEP 35",
                 "IMU 0",
                 # Step 8: 过载 750‰ 触发锁存 -> 带病 CLEAR_FAULT 必须失败(status=1)
                 "LOAD 750",
-                f"RX 111 30 {_mk_cmd(4, int(FsmState.ACTIVE), 2020)}",
-                "STEP 30",
-                f"RX 301 35 {clear_req2}",
-                "STEP 35",
+                f"RX 111 40 {_mk_cmd(4, int(FsmState.ACTIVE), 2020)}",
+                "STEP 40",
+                f"RX 301 45 {clear_req2}",
+                "STEP 45",
                 # Step 9: 负载恢复后 CLEAR_FAULT 成功并安全停在 IDLE_LOCKED
                 "LOAD 120",
-                f"RX 301 40 {clear_req3}",
-                "STEP 40",
-                # Step 10: FW-P0-1 首帧在 uptime==0 到达，沉默至 201ms 必触发看门狗超时
+                f"RX 301 50 {clear_req3}",
+                "STEP 50",
+                # Step 10: FW-P0-1 首帧 uptime==0 到达，沉默至 201ms 必触发看门狗超时
                 f"RX 111 0 {_mk_cmd(5, int(FsmState.ACTIVE), 2020)}",
                 "STEP 0",
                 "STEP 201",
+                # Step 11: 心跳仍超时时 CLEAR_FAULT 必须驳回(status=1)，收到新心跳后再清才成功且 10ms 后稳住
                 f"RX 301 205 {clear_req4}",
                 "STEP 205",
+                f"RX 111 210 {_mk_cmd(6, int(FsmState.IDLE_LOCKED), 2020)}",
+                f"RX 301 210 {clear_req4}",
+                "STEP 210",
+                "STEP 220",
             ]
 
             lines = self._run_session(exe, script)
@@ -365,70 +379,83 @@ class McoreFsmV02CrossLangTests(unittest.TestCase):
             sens = [TlmSensorSync.unpack(bytes.fromhex(l[4:])) for l in lines if l.startswith("SEN ")]
             rsps = [SysMgmtRsp.unpack(bytes.fromhex(l[4:])) for l in lines if l.startswith("RSP ")]
             rxrcs = [l for l in lines if l.startswith("RXRC ")]
+            metas = [int(l.split()[1]) for l in lines if l.startswith("META ")]
 
             # 验证坏 CRC 被拦截且 bad_crc=1
             self.assertIn("RXRC -2 1", rxrcs)
 
-            # 0: 未握手试图 ACTIVE -> VERSION_MISMATCH + SAFE_STOP
-            self.assertEqual(acts[0].fsm_state, int(FsmState.SAFE_STOP))
-            self.assertTrue(acts[0].fault_bits & int(SafetyVeto.VERSION_MISMATCH))
+            # -1: 未握手 IDLE_LOCKED 上报真实零位与电压，且第 2 拍不重复刷卸力
+            self.assertEqual(acts[0].fsm_state, int(FsmState.IDLE_LOCKED))
+            self.assertEqual(acts[0].pos_vec[:3], (2000, 2048, 2100))
+            self.assertEqual(sens[0].bus_mv, 12000)
+            self.assertEqual(metas[0], metas[1])
 
-            # 1: 错误 DOF 握手应答
+            # Offset = +2 (2 idle steps prepended)
+            # 2: 未握手试图 ACTIVE -> VERSION_MISMATCH + SAFE_STOP
+            self.assertEqual(acts[2].fsm_state, int(FsmState.SAFE_STOP))
+            self.assertTrue(acts[2].fault_bits & int(SafetyVeto.VERSION_MISMATCH))
+
+            # 错误 DOF 握手应答
             m_bad_dof = BodyManifestRsp.from_payload(rsps[0].payload)
             self.assertEqual(rsps[0].status, 1)
             self.assertEqual(m_bad_dof.accepted, 0)
             self.assertTrue(m_bad_dof.reject_veto_bits & int(SafetyVeto.DOF_MISMATCH))
 
-            # 2: 错误 wire_hash 握手应答
+            # 错误 wire_hash 握手应答
             m_bad_hash = BodyManifestRsp.from_payload(rsps[1].payload)
             self.assertEqual(m_bad_hash.accepted, 0)
             self.assertTrue(m_bad_hash.reject_veto_bits & int(SafetyVeto.VERSION_MISMATCH))
 
-            # 3: 合法握手 -> Python 逐字节解码验证
+            # 合法握手 -> Python 逐字节解码验证
             m_ok = BodyManifestRsp.from_payload(rsps[2].payload)
             self.assertEqual(rsps[2].status, 0)
             self.assertEqual(m_ok.accepted, 1)
             self.assertEqual(m_ok.embodiment_id, int(EmbodimentType.TENDON_TENTACLE_3DOF))
             self.assertEqual(m_ok.dof_count, 3)
-            self.assertEqual(m_ok.cmd_min, 1750)  # min(2000-250, 2048-250, 2100-250)
-            self.assertEqual(m_ok.cmd_max, 2350)  # max(2000+250, 2048+250, 2100+250)
+            self.assertEqual(m_ok.cmd_min, 1750)
+            self.assertEqual(m_ok.cmd_max, 2350)
 
-            # 4: CLEAR_FAULT 成功后处于 IDLE_LOCKED
+            # CLEAR_FAULT 成功后处于 IDLE_LOCKED
             self.assertEqual(rsps[3].status, 0)
-            self.assertEqual(acts[4].fsm_state, int(FsmState.IDLE_LOCKED))
+            self.assertEqual(acts[6].fsm_state, int(FsmState.IDLE_LOCKED))
 
-            # 5: 正常 ACTIVE + 0x211/0x212 送入 DualFrameSynchronizer 成功对齐
-            self.assertEqual(acts[5].fsm_state, int(FsmState.ACTIVE))
-            self.assertTrue(acts[5].event_flags & int(EventFlag.HANDSHAKE_OK))
-            self.assertTrue(acts[5].event_flags & int(EventFlag.IMU_VALID))
-            self.assertIsNone(sync.ingest_actuator(acts[5], rx_a_ms=10))
-            synced = sync.ingest_sensor(sens[5], rx_a_ms=11)
+            # 正常 ACTIVE + 0x211/0x212 送入 DualFrameSynchronizer 成功对齐
+            self.assertEqual(acts[7].fsm_state, int(FsmState.ACTIVE))
+            self.assertTrue(acts[7].event_flags & int(EventFlag.HANDSHAKE_OK))
+            self.assertTrue(acts[7].event_flags & int(EventFlag.IMU_VALID))
+            self.assertIsNone(sync.ingest_actuator(acts[7], rx_a_ms=30))
+            synced = sync.ingest_sensor(sens[7], rx_a_ms=31)
             self.assertIsNotNone(synced)
             assert synced is not None
-            self.assertEqual(synced.seq_id, acts[5].seq_id)
+            self.assertEqual(synced.seq_id, acts[7].seq_id)
             self.assertEqual(synced.sensor.bus_mv, 12000)
 
-            # 6: IMU 瞬断优雅降级（主执行器继续 ACTIVE）
-            self.assertEqual(acts[6].fsm_state, int(FsmState.ACTIVE))
-            self.assertEqual(acts[6].fault_bits, 0)
-            self.assertFalse(acts[6].event_flags & int(EventFlag.IMU_VALID))
-            self.assertFalse(sens[6].sensor_mask & (1 << 4))
-            self.assertEqual(sens[6].sensor_mask & 0x0007, 0x0007)
+            # IMU 瞬断优雅降级（主执行器继续 ACTIVE）
+            self.assertEqual(acts[8].fsm_state, int(FsmState.ACTIVE))
+            self.assertEqual(acts[8].fault_bits, 0)
+            self.assertFalse(acts[8].event_flags & int(EventFlag.IMU_VALID))
+            self.assertFalse(sens[8].sensor_mask & (1 << 4))
+            self.assertEqual(sens[8].sensor_mask & 0x0007, 0x0007)
 
-            # 7-8: 过载锁存 + 带病 CLEAR_FAULT 被驳回(status=1)
-            self.assertTrue(acts[7].fault_bits & int(SafetyVeto.TENDON_OVERLOAD))
+            # 过载锁存 + 带病 CLEAR_FAULT 被驳回(status=1)
+            self.assertTrue(acts[9].fault_bits & int(SafetyVeto.TENDON_OVERLOAD))
             self.assertEqual(rsps[4].status, 1)
             self.assertTrue(rsps[4].arg_u32 & int(SafetyVeto.TENDON_OVERLOAD))
 
-            # 9: 负载恢复后 CLEAR_FAULT 成功并保持 IDLE_LOCKED
+            # 负载恢复后 CLEAR_FAULT 成功并保持 IDLE_LOCKED
             self.assertEqual(rsps[5].status, 0)
-            self.assertEqual(acts[9].fsm_state, int(FsmState.IDLE_LOCKED))
+            self.assertEqual(acts[11].fsm_state, int(FsmState.IDLE_LOCKED))
 
-            # 10-11: FW-P0-1 首帧 uptime==0 -> 201ms 必触发看门狗超时
-            self.assertEqual(acts[10].fsm_state, int(FsmState.ACTIVE))
-            self.assertEqual(acts[11].fsm_state, int(FsmState.SAFE_STOP))
-            self.assertTrue(acts[11].fault_bits & int(SafetyVeto.HEARTBEAT_TIMEOUT))
-            self.assertEqual(rsps[6].status, 0)
+            # FW-P0-1 首帧 uptime==0 -> 201ms 必触发看门狗超时
+            self.assertEqual(acts[12].fsm_state, int(FsmState.ACTIVE))
+            self.assertEqual(acts[13].fsm_state, int(FsmState.SAFE_STOP))
+            self.assertTrue(acts[13].fault_bits & int(SafetyVeto.HEARTBEAT_TIMEOUT))
+            # 心跳仍超时时 CLEAR_FAULT 必被驳回(status=1)；新心跳到来后再清才成功且 10ms 后稳在 IDLE_LOCKED
+            self.assertEqual(rsps[6].status, 1)
+            self.assertTrue(rsps[6].arg_u32 & int(SafetyVeto.HEARTBEAT_TIMEOUT))
+            self.assertEqual(rsps[7].status, 0)
+            self.assertEqual(acts[15].fsm_state, int(FsmState.IDLE_LOCKED))
+            self.assertEqual(acts[16].fsm_state, int(FsmState.IDLE_LOCKED))
 
 
 if __name__ == "__main__":

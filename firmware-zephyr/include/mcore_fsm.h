@@ -36,6 +36,8 @@ typedef struct {
     bool v2_active;
     uint8_t req_state;
     uint8_t exec_mode;
+    uint8_t cmd_embodiment_id;
+    uint8_t cmd_ctrl_space;
     uint8_t cmd_dof_count;
     int16_t cmd_vec[OMNI_MAX_DOF];
     int16_t vx_mm_s;
@@ -61,6 +63,8 @@ typedef struct {
     uint32_t last_handled_handshake_seq;
     uint32_t last_handled_clear_fault_seq;
     uint32_t bad_crc_drops;
+    uint32_t idle_relax_div;
+    bool boot_relax_sent;
 } mcore_fsm_t;
 
 typedef struct {

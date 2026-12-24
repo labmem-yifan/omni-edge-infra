@@ -108,6 +108,12 @@ uint16_t omni_cage_step(
     if (out_state->max_temp_dc > cage->manifest.max_temp_dc) {
         veto |= (uint16_t)OMNI_SAFETY_VETO_SERVO_OVERTEMP;
     }
+    if (cage->manifest.min_bus_mv > 0U && out_state->bus_mv < cage->manifest.min_bus_mv) {
+        veto |= (uint16_t)OMNI_SAFETY_VETO_UNDERVOLTAGE;
+    }
+    if (cage->manifest.max_total_curr_ma > 0U && out_state->total_curr_ma > cage->manifest.max_total_curr_ma) {
+        veto |= (uint16_t)OMNI_SAFETY_VETO_OVERCURRENT;
+    }
 
     cage->latched_veto_bits |= veto;
     if (cage->latched_veto_bits != 0U || fsm_state != (uint8_t)OMNI_FSM_STATE_ACTIVE || raw_cmd_vec == NULL) {
@@ -122,9 +128,10 @@ uint16_t omni_cage_step(
         const int16_t hi = cage->manifest.cmd_max[i];
         const int16_t max_step = cage->manifest.max_delta_per_tick[i];
         const int16_t target = clamp_i16(raw_cmd_vec[i], lo, hi);
+        /* 首次上力从实测物理位置（不提前夹紧）起步，防止卸力被外力拽出窗口后首拍阶跃猛回弹 */
         const int16_t prev = cage->has_last_cmd
             ? cage->last_safe_cmd[i]
-            : clamp_i16(out_state->pos_vec[i], lo, hi);
+            : out_state->pos_vec[i];
 
         /* 用 int32_t 计算差值，避免极限有符号整数相减触发 int16_t 溢出。 */
         int32_t diff = (int32_t)target - (int32_t)prev;
