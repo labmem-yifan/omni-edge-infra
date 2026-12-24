@@ -56,6 +56,7 @@ class TentacleSys1Runtime:
         self.tactile = tactile
         self.brain = brain if brain is not None else SelfBabblingBrain()
         self._zero_synced = False
+        self._relaxed = False
         self._last_body: BodyTelemetry | None = None
         self._last_tip: TipObservation | None = None
         self._last_tactile: TactileFrame | None = None
@@ -79,6 +80,16 @@ class TentacleSys1Runtime:
                 self._last_tactile = tac
             self._last_ts_ms = now_ms
             chunk = self.brain.step(now_ms, self._last_body, tip, self._last_tactile)
+            if self._relaxed:
+                # 软卸力锁存态：严禁主循环悄悄改回 ACTIVE(2)
+                chunk = type(chunk)(
+                    chunk_id=chunk.chunk_id,
+                    issued_ms=chunk.issued_ms,
+                    dt_ms=chunk.dt_ms,
+                    dof_count=chunk.dof_count,
+                    req_state=1,
+                    steps=chunk.steps,
+                )
             self.gateway.send_chunk(chunk)
             return self._build_snapshot_locked()
 
@@ -130,6 +141,7 @@ class TentacleSys1Runtime:
             raise ValueError("goal xyz must have length 3")
         goal = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
         with self._lock:
+            self._relaxed = False
             self._goal_xyz = goal
             self.brain.set_goal(goal)
             pol = ContactPolicy.WRAP_GRASP if policy.upper() == "WRAP_GRASP" else ContactPolicy.AVOID
@@ -160,15 +172,23 @@ class TentacleSys1Runtime:
 
     def handle_babble(self) -> dict[str, Any]:
         with self._lock:
+            self._relaxed = False
             self.brain.reset_discovery()
             return {"ok": True, "stage": self.brain.stage.value}
 
     def handle_relax(self) -> dict[str, Any]:
+        """纯软卸力锁存：固定输出 req_state=1 (IDLE_LOCKED)，严禁调用 send_clear_fault()。"""
         with self._lock:
+            self._relaxed = True
             self.brain.release_grasp()
+            return {"ok": True, "action": "RELAX_LATCHED", "req_state": 1}
+
+    def handle_clear_fault(self) -> dict[str, Any]:
+        """显式人工/管理恢复接口：仅在确认安全后手动发送 0x301 CLEAR_FAULT。"""
+        with self._lock:
             if hasattr(self.gateway, "send_clear_fault"):
                 self.gateway.send_clear_fault()
-            return {"ok": True, "action": "RELAX_REQUESTED"}
+            return {"ok": True, "action": "CLEAR_FAULT_SENT"}
 
 
 def make_http_handler(runtime: TentacleSys1Runtime) -> type[BaseHTTPRequestHandler]:
@@ -221,6 +241,8 @@ def make_http_handler(runtime: TentacleSys1Runtime) -> type[BaseHTTPRequestHandl
                     self._send_json(HTTPStatus.OK, runtime.handle_babble())
                 elif self.path == "/relax":
                     self._send_json(HTTPStatus.OK, runtime.handle_relax())
+                elif self.path == "/clear_fault":
+                    self._send_json(HTTPStatus.OK, runtime.handle_clear_fault())
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             except Exception as exc:

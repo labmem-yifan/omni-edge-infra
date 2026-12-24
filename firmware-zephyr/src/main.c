@@ -173,9 +173,9 @@ static void ctrl_thread_fn(void *p1, void *p2, void *p3)
         if (sleep_ms > 0) {
             k_msleep((int32_t)sleep_ms);
         } else {
-            /* 若单拍超期，立刻重同步绝对节拍并主动让出 CPU，杜绝永久追赶饿死 bus_tid */
+            /* Zephyr 中 k_yield() 不让位给低优先级线程，必须 k_msleep(1) 才能放行 prio=3 的 bus_tid */
             next_tick = k_uptime_get();
-            k_yield();
+            k_msleep(1);
         }
     }
 }

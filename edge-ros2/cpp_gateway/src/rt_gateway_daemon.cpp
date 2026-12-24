@@ -538,14 +538,18 @@ int run_linux_daemon(int argc, char** argv) {
                 ManifestLimits lim{};
                 if (unpack_handshake_rsp(rx_frame.data, rx_frame.len, lim) && lim.accepted) {
                     handshake_ok = true;
-                    if (!limits_synced) {
+                    if (!limits_synced && persistent_tlm.dof_count >= lim.dof_count) {
                         std::array<std::int16_t, omni::gateway::MAX_DOF> neutral{};
                         std::array<std::int16_t, omni::gateway::MAX_DOF> lo{};
                         std::array<std::int16_t, omni::gateway::MAX_DOF> hi{};
                         for (std::size_t i = 0; i < lim.dof_count && i < omni::gateway::MAX_DOF; ++i) {
                             lo[i] = lim.cmd_min;
                             hi[i] = lim.cmd_max;
-                            neutral[i] = static_cast<std::int16_t>((lim.cmd_min + lim.cmd_max) / 2);
+                            /* 用首帧真实 0x211 各轴位置作为各自 neutral，防止全局并集中点猛拽外侧舵机 */
+                            std::int16_t cur = persistent_tlm.pos_vec[i];
+                            if (cur < lim.cmd_min) cur = lim.cmd_min;
+                            if (cur > lim.cmd_max) cur = lim.cmd_max;
+                            neutral[i] = cur;
                         }
                         sched.update_limits(neutral, lo, hi);
                         limits_synced = true;

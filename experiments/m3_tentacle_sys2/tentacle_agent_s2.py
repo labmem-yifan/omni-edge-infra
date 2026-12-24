@@ -213,18 +213,25 @@ class OpsAgentBlackboxReader:
     def latest_incident(self) -> dict[str, Any]:
         if not self.blackbox_dir.is_dir():
             return {"found": False, "reason": "BLACKBOX_DIR_MISSING"}
-        files = sorted(self.blackbox_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        suffix = ".omni_bb.jsonl"
+        files = sorted(self.blackbox_dir.glob(f"*{suffix}"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not files:
             return {"found": False, "reason": "NO_INCIDENTS"}
         from ops_agent.blackbox_recorder import load_incident  # noqa: PLC0415
 
-        meta, frames = load_incident(files[0])
+        incident_id = files[0].name[: -len(suffix)]
+        meta, frames = load_incident(self.blackbox_dir, incident_id)
+        tail = [
+            {"ts_ms": f.ts_ms, "topic": f.topic, "payload_hex": f.payload.hex()}
+            for f in frames[-5:]
+        ]
         return {
             "found": True,
+            "incident_id": incident_id,
             "file": files[0].name,
             "meta": meta,
             "frame_count": len(frames),
-            "tail_frames": frames[-5:],
+            "tail_frames": tail,
         }
 
 
@@ -326,15 +333,15 @@ class TentacleAgentLoop:
                 decision = self.planner.next_action(goal_text, history, last_obs)
                 tool_name = str(decision["tool_name"])
                 tool_args = dict(decision.get("tool_args", {}))
+                outcome = self.executor.execute(tool_name, tool_args)
             except Exception as exc:
                 consecutive_errors += 1
-                history.append({"step": step_idx, "error": f"PLANNER_ERROR: {exc}"})
+                history.append({"step": step_idx, "error": f"STEP_ERROR: {exc}"})
                 if consecutive_errors >= self.max_consecutive_errors:
                     self.executor.system1.relax()
                     return AgentRunResult("CIRCUIT_BREAKER_RELAXED", step_idx, str(exc), tuple(history))
                 continue
 
-            outcome = self.executor.execute(tool_name, tool_args)
             entry: dict[str, Any] = {
                 "step": step_idx,
                 "thought": str(decision.get("thought", "")),

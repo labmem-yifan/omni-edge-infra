@@ -16,10 +16,12 @@ for _sub in (ROOT, ROOT / "edge-ros2", ROOT / "ops-agent"):
 from experiments.m3_tentacle_sys1.run_tentacle_sys1 import TentacleSys1Runtime  # noqa: E402
 from experiments.m3_tentacle_sys2.tentacle_agent_s2 import (  # noqa: E402
     InProcessSystem1Adapter,
+    OpsAgentBlackboxReader,
     TentacleAgentLoop,
     TentacleToolExecutor,
     build_tentacle_gemini_payload,
 )
+from ops_agent.blackbox_recorder import BlackboxConfig, TriggeredBlackboxRecorder  # noqa: E402
 from omni_services import BabbleStage, BodyTelemetry, InMemoryGatewayClient, TipObservation  # noqa: E402
 
 
@@ -164,6 +166,57 @@ class TentacleAgentS2Tests(unittest.TestCase):
             self.assertNotIn(legacy, dumped)
         self.assertIn("wrap_grasp", dumped)
         self.assertIn("inspect_blackbox", dumped)
+
+    def test_relax_latches_idle_without_clear_fault_and_real_blackbox_reader(self) -> None:
+        import tempfile
+
+        class _TrackingGateway(InMemoryGatewayClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self.clear_fault_calls = 0
+
+            def send_clear_fault(self, seq_id: int = 1) -> None:
+                del seq_id
+                self.clear_fault_calls += 1
+
+        gw = _TrackingGateway()
+        rt = TentacleSys1Runtime(gw)
+        rt.handle_relax()
+        self.assertEqual(gw.clear_fault_calls, 0)
+        rt.step_once(100, TipObservation(100, 320.0, 176.0, (0.0, 0.0, 0.50), 1.0))
+        self.assertEqual(gw.sent_chunks[-1].req_state, 1)  # 锁存 IDLE_LOCKED，严禁偷偷发 ACTIVE(2)
+        rt.handle_clear_fault()
+        self.assertEqual(gw.clear_fault_calls, 1)
+
+        # 真实 OpsAgentBlackboxReader 集成与 JSON 序列化检查
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = TriggeredBlackboxRecorder(Path(tmp), BlackboxConfig(pre_trigger_ms=100, post_trigger_ms=10))
+            rec.ingest(ts_ms=50, topic="can0/0x211", payload=b"\x01\x02\x03")
+            rec.trigger("TENDON_OVERLOAD", now_ms=60, meta={"max_load_pm": 760})
+            rec.flush_pending()
+            rec.close()
+
+            reader = OpsAgentBlackboxReader(tmp)
+            inc = reader.latest_incident()
+            self.assertTrue(inc["found"])
+            self.assertGreaterEqual(inc["frame_count"], 1)
+            encoded = json.dumps(inc, ensure_ascii=False)
+            self.assertIn("TENDON_OVERLOAD", encoded)
+
+        # executor.execute() 参数异常也必须计入熔断器并触发 relax()
+        rt2 = _make_ready_runtime()
+        adapter2 = InProcessSystem1Adapter(rt2)
+        exec2 = TentacleToolExecutor(adapter2)
+        planner_bad_args = _ScriptedPlanner(
+            [
+                {"thought": "缺 xyz_m", "tool_name": "simulate_goal", "tool_args": {}},
+                {"thought": "缺 xyz_m", "tool_name": "simulate_goal", "tool_args": {}},
+                {"thought": "缺 xyz_m", "tool_name": "simulate_goal", "tool_args": {}},
+            ]
+        )
+        res = TentacleAgentLoop(exec2, planner_bad_args, max_consecutive_errors=3).run("测参数异常熔断")
+        self.assertEqual(res.status, "CIRCUIT_BREAKER_RELAXED")
+        self.assertTrue(rt2._relaxed)
 
 
 if __name__ == "__main__":

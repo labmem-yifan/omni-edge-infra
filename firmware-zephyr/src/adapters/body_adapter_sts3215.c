@@ -194,7 +194,7 @@ static int sts_body_init(omni_body_manifest_t *out_manifest)
     const int32_t max_allowed = (int32_t)STS3215_POS_MAX_TICKS - (int32_t)g_sts.cfg.seam_margin_ticks;
 
     for (uint8_t i = 0U; i < OMNI_STS3215_DOF; ++i) {
-        /* 强制校验 Reg 33 == 0（位置伺服模式），防止舵机误留轮式速度模式上电失控狂转 */
+        /* 仅在开机 sts_body_init() 校验 Reg 33 == 0（位置伺服模式），防止误留轮式模式失控狂转 */
         uint8_t mode = 0xFFU;
         if (read_single_reg_u8_once(g_sts.cfg.servo_ids[i], STS3215_REG_MODE, &mode) != 0 || mode != 0U) {
             return -5;
@@ -296,11 +296,7 @@ static int sts_body_read_state(omni_body_state_t *out_state, uint8_t dof_count)
     int16_t max_temp_dc = -32768;
 
     for (uint8_t i = 0U; i < OMNI_STS3215_DOF; ++i) {
-        /* 强制校验 Reg 33 == 0（位置伺服模式），防止舵机误留轮式速度模式上电失控狂转 */
-        uint8_t mode = 0xFFU;
-        if (read_single_reg_u8_once(g_sts.cfg.servo_ids[i], STS3215_REG_MODE, &mode) != 0 || mode != 0U) {
-            return -5;
-        }
+        /* Reg 33 仅在 sts_body_init() 全检，避免 100Hz 实时拍翻倍占用 UART 饿死 CAN */
         sts3215_telemetry_t tlm;
         if (read_single_servo_tlm(g_sts.cfg.servo_ids[i], &tlm) != 0) {
             return -2;

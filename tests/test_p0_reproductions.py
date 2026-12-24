@@ -159,7 +159,7 @@ class P0DefectReproductionTests(unittest.TestCase):
         # 3 槽 FDCAN1 TX FIFO：0x302 管理应答必须排在 0x211/0x212 遥测之前发送
         ctrl_body = check_all._strip_c_comments(main_c[main_c.index("static void ctrl_thread_fn(") : main_c.index("static void bus_thread_fn(")])
         self.assertLess(ctrl_body.index("OMNI_CAN_ID_SYS_MGMT_RSP"), ctrl_body.index("OMNI_CAN_ID_TLM_ACTUATOR_FAST"))
-        self.assertIn("k_yield();", ctrl_body)
+        self.assertIn("k_msleep(1);", ctrl_body)
 
     def test_fw_p0_3_uninitialized_zbus_stack_garbage_and_rmw_veto_wipe(self) -> None:
         """FW-P0-3（已修复回归守卫）：栈变量零初始化 + 检查 zbus_chan_read 返回值 + 单写者隔离。"""

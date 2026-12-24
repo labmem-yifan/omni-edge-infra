@@ -297,7 +297,7 @@ class Win32SerialTransport(SerialTransport):
             raise OSError(f"SetCommState({baudrate}) failed")
 
         self._set_timeout_ms(20)
-        self._purge()
+        self._purge_rx()
 
     def _configure_win32_sigs(self, wintypes: object) -> None:
         """显式声明 64 位 Win32 API 签名，避免 CreateFileW HANDLE 被默认 c_int 截断。"""
@@ -333,12 +333,11 @@ class Win32SerialTransport(SerialTransport):
         timeouts = self._COMMTIMEOUTS(5, 0, max(1, timeout_ms), 0, 50)
         self._k32.SetCommTimeouts(self._handle, ctypes.byref(timeouts))
 
-    def _purge(self) -> None:
-        mask = self._PURGE_RXCLEAR | self._PURGE_TXCLEAR | self._PURGE_RXABORT | self._PURGE_TXABORT
-        self._k32.PurgeComm(self._handle, mask)
+    def _purge_rx(self) -> None:
+        self._k32.PurgeComm(self._handle, self._PURGE_RXCLEAR | self._PURGE_RXABORT)
 
     def tx_only(self, payload: bytes) -> None:
-        self._purge()
+        # 严禁在 tx_only 中清 TX 缓冲，否则 0ms 连发 TORQUE_ENABLE -> SYNC_WRITE 会掐断前帧
         written = ctypes.c_uint32(0)
         ok = self._k32.WriteFile(self._handle, payload, len(payload), ctypes.byref(written), None)
         if not ok or written.value != len(payload):
@@ -346,6 +345,7 @@ class Win32SerialTransport(SerialTransport):
 
     def tx_rx(self, payload: bytes, expected_max: int, timeout_s: float) -> bytes:
         deadline = time.monotonic() + max(0.005, timeout_s)
+        self._purge_rx()
         self.tx_only(payload)
         out = bytearray()
         while len(out) < expected_max:
