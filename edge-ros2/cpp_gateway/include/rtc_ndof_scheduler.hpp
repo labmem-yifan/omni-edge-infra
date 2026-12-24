@@ -44,6 +44,23 @@ struct RtcConfig {
         }
         return cfg;
     }
+
+    static RtcConfig default_tentacle_3dof(bool enable_rtc = true) noexcept {
+        RtcConfig cfg{};
+        cfg.dof_count = 3U;
+        cfg.dt_ms = 100U;
+        cfg.prefix_horizon_d = 1U;
+        cfg.blend_tau_ms = 60.0;
+        cfg.max_chunk_age_ms = 800U;
+        cfg.enable_rtc = enable_rtc;
+        for (std::size_t i = 0; i < 3U; ++i) {
+            cfg.neutral_cmd[i] = 2048;
+            /* 保守相对安全学步窗（避开 0/4095 接缝与满量程崩线） */
+            cfg.cmd_min[i] = 1798;
+            cfg.cmd_max[i] = 2298;
+        }
+        return cfg;
+    }
 };
 
 struct ActionChunkNdof {
@@ -106,12 +123,12 @@ public:
         }
 
         if (has_pending_ && !is_chunk_stale(pending_, now_ms)) {
-            if (now_ms < freeze_until_ms_) {
+            if (ts_diff_ms(now_ms, freeze_until_ms_) < 0) {
                 evaluate_chunk(active_, now_ms, out.cmd_vec);
                 out.chunk_id = active_.chunk_id;
                 out.blending = false;
             } else {
-                const double elapsed = static_cast<double>(now_ms - freeze_until_ms_);
+                const double elapsed = static_cast<double>(ts_diff_ms(now_ms, freeze_until_ms_));
                 const double w = std::exp(-elapsed / cfg_.blend_tau_ms);
                 if (w < 0.02) {
                     active_ = pending_;
@@ -143,17 +160,21 @@ public:
     }
 
 private:
+    static constexpr std::int32_t ts_diff_ms(std::uint32_t a, std::uint32_t b) noexcept {
+        return static_cast<std::int32_t>(a - b);
+    }
+
     bool is_chunk_stale(const ActionChunkNdof& chunk, std::uint32_t now_ms) const noexcept {
-        return (now_ms >= chunk.issued_ms) && ((now_ms - chunk.issued_ms) > cfg_.max_chunk_age_ms);
+        const std::int32_t age = ts_diff_ms(now_ms, chunk.issued_ms);
+        return age > static_cast<std::int32_t>(cfg_.max_chunk_age_ms);
     }
 
     void evaluate_chunk_f64(
         const ActionChunkNdof& chunk,
         std::uint32_t now_ms,
         std::array<double, MAX_DOF>& out) const noexcept {
-        const double age_ms = (now_ms > chunk.issued_ms)
-            ? static_cast<double>(now_ms - chunk.issued_ms)
-            : 0.0;
+        const std::int32_t age_i32 = ts_diff_ms(now_ms, chunk.issued_ms);
+        const double age_ms = (age_i32 > 0) ? static_cast<double>(age_i32) : 0.0;
         const double max_pos = static_cast<double>(chunk.horizon - 1U);
         const double pos = std::clamp(age_ms / static_cast<double>(cfg_.dt_ms), 0.0, max_pos);
         const std::size_t idx0 = static_cast<std::size_t>(std::floor(pos));
