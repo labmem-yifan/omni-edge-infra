@@ -18,6 +18,10 @@
 #define OMNI_MAX_DOF 16U
 #define OMNI_MAX_TACTILE_CH 8U
 
+/* omni_body_state_t.sensor_mask 位定义（区分主执行器与可降级从传感器） */
+#define OMNI_SENSOR_MASK_ACTUATORS_3DOF 0x0007U
+#define OMNI_SENSOR_MASK_IMU_OK         (1U << 4)
+
 typedef struct {
     uint8_t embodiment_id;
     uint8_t dof_count;
@@ -43,7 +47,14 @@ typedef struct {
     uint8_t event_flags;
 } omni_body_state_t;
 
-/* 窄 4 函数本体适配契约（严禁在实现中动态分配、无限阻塞、建线程或写 Flash） */
+/* 窄 4 函数本体适配契约（严禁在实现中动态分配、无限阻塞、建线程或写 Flash）
+ *
+ * body_read_state 错误语义约束：
+ *   - 仅当主执行器总线失联/校验失败等无法保证安全闭环的致命故障时才返回非零值，
+ *     铁笼将置位 OMNI_SAFETY_VETO_ESTOP_HW 并立即调用 body_emergency_stop() 软卸力；
+ *   - 可选辅助传感器（如末端 IMU）短暂掉线时应清零 OMNI_SENSOR_MASK_IMU_OK 并返回 0，
+ *     由上层感知/融合按优雅降级处理，严禁连坐导致执行器突然断力坠落。
+ */
 typedef struct {
     int (*body_init)(omni_body_manifest_t *out_manifest);
     int (*body_apply_cmd)(const int16_t safe_vec[], uint8_t dof_count);
