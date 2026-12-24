@@ -9,6 +9,11 @@
  */
 
 / {
+    aliases {
+        servo-uart = &usart6;
+        imu-i2c = &i2c1;
+    };
+
     chosen {
         zephyr,canbus = &fdcan1;
         /*
@@ -43,6 +48,28 @@
     bitrate-data = <5000000>;  /* 数据段速率 5Mbps (CAN-FD BRS) */
     sample-point = <875>;
     sample-point-data = <750>;
+};
+
+/*
+ * ST3215 1Mbps 半双工串行总线（Arduino Zio D1=PG14 TX, D0=PG9 RX）。
+ * 提醒：接微雪 Bus Servo Adapter (A) 跳线 A 模式时，务必按实板丝印复核线序并强制共地 GND。
+ */
+&usart6 {
+    pinctrl-0 = <&usart6_tx_pg14 &usart6_rx_pg9>;
+    pinctrl-names = "default";
+    current-speed = <1000000>;
+    status = "okay";
+};
+
+/*
+ * 末端 BMI160 6 轴 IMU（Arduino Zio D15=PB8 SCL, D14=PB9 SDA，3.3V 供电）。
+ * 掉线不会触发主执行器急停，仅在 0x212 sensor_mask 中清零 IMU_OK。
+ */
+&i2c1 {
+    pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
+    pinctrl-names = "default";
+    clock-frequency = <I2C_BITRATE_FAST>;
+    status = "okay";
 };
 
 /*

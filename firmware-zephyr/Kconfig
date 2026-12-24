@@ -1,0 +1,22 @@
+menu "OmniEdge Body Backend Selection"
+
+choice OMNI_BODY_BACKEND
+    prompt "Physical embodiment adapter backend"
+    default OMNI_BODY_TENTACLE_SIM
+
+config OMNI_BODY_TENTACLE_SIM
+    bool "4-DOF in-memory tentacle simulation adapter (safe for native_sim/HIL)"
+
+config OMNI_BODY_TENTACLE_STS3215
+    bool "3-DOF physical Feetech STS3215/ST3215 tentacle + optional BMI160 IMU"
+    depends on SERIAL
+
+endchoice
+
+config OMNI_EMIT_LEGACY_V1_TLM
+    bool "Also emit legacy 0x201 chassis telemetry alongside v0.2 0x211/0x212"
+    default y
+
+endmenu
+
+source "Kconfig.zephyr"

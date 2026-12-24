@@ -1,9 +1,9 @@
 """R1 全部 12 个 P0 缺陷的最小复现隔离测试集（纯 Python 3.12 标准库，零第三方依赖）。
 
 所有测试针对当前冻结源码，确定性复现并断言目标 P0 缺陷真实存在：
-  - FW-P0-1: M 核看门狗 rx_uptime_ms > 0 门禁在 uptime=0 时永久绕过
-  - FW-P0-2: K_THREAD_DEFINE 延时为 0 且 can_start() 早于 can_add_rx_filter_msgq() 导致抢跑
-  - FW-P0-3: Zbus 栈结构体未初始化 + 忽略返回值导致 -EAGAIN 脏数据与 RMW 丢故障位
+  - FW-P0-1: [FIXED] M 核看门狗改用显式 hb_seen 标志，uptime==0 首帧不再永久绕过
+  - FW-P0-2: [FIXED] 线程以 K_FOREVER 挂起创建，过滤器早于 can_start，全部就绪后才 k_thread_start
+  - FW-P0-3: [FIXED] Zbus 栈变量零初始化、检查读取返回值、单写者收件箱消除 RMW 丢故障位
   - GW-P0-1: [FIXED] TriggeredBlackboxRecorder 写盘线程隔离异常，不再因坏 meta 崩溃导致 flush/close 死锁
   - GW-P0-2: MotionArbiter 同级同模式重入返回相同 lease_id 导致双调用方互相覆写
   - GW-P0-3: RTGatewayCore.step() 无锁 TOCTOU 穿透 M 核 SAFE_STOP 与 _tx_seq_id 竞态
@@ -131,218 +131,48 @@ def _parse_compose_services_stdlib(yml_text: str) -> dict[str, dict[str, Any]]:
 
 class P0DefectReproductionTests(unittest.TestCase):
     def test_fw_p0_1_watchdog_bypass_when_first_frame_at_uptime_zero(self) -> None:
-        """FW-P0-1: 首帧在 k_uptime_get()==0 到达后，rx_uptime_ms>0 门禁导致看门狗永久绕过。"""
-        main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
-        self.assertIn("cmd.rx_uptime_ms > 0", main_c)
-        self.assertNotIn("hb_seen", main_c)
+        """FW-P0-1（已修复回归守卫）：mcore_fsm.c 使用显式 hb_seen 而非 rx_uptime_ms > 0。"""
+        fsm_c = (ROOT / "firmware-zephyr" / "src" / "mcore_fsm.c").read_text(encoding="utf-8")
+        fsm_h = (ROOT / "firmware-zephyr" / "include" / "mcore_fsm.h").read_text(encoding="utf-8")
+        self.assertIn("bool hb_seen;", fsm_h)
+        self.assertIn("inbox->hb_seen", fsm_c)
+        self.assertNotIn("rx_uptime_ms > 0", fsm_c)
 
-        @dataclass
-        class ZbusMotionCmd:
-            vx_mm_s: int = 0
-            wz_mrad_s: int = 0
-            last_seq: int = 0
-            rx_uptime_ms: int = 0
-            req_state: int = int(FsmState.IDLE_LOCKED)
-            exec_mode: int = int(ExecMode.NONE)
-
-        @dataclass
-        class ZbusSafetyState:
-            veto_mask: int = 0
-            fsm_state: int = int(FsmState.IDLE_LOCKED)
-
-        chan_motion_cmd = ZbusMotionCmd()
-        chan_safety_state = ZbusSafetyState()
-        uptime_ms = 0
-
-        def bus_on_cmd_motion_hb(vx_mm_s: int, seq_id: int) -> None:
-            nonlocal chan_motion_cmd
-            chan_motion_cmd = ZbusMotionCmd(
-                vx_mm_s=vx_mm_s,
-                wz_mrad_s=0,
-                last_seq=seq_id,
-                rx_uptime_ms=uptime_ms,  # main.c: .rx_uptime_ms = k_uptime_get()
-                req_state=int(FsmState.ACTIVE),
-                exec_mode=int(ExecMode.SCRIPT),
-            )
-
-        def ctrl_step(now_ms: int) -> tuple[int, int, int]:
-            nonlocal chan_safety_state
-            cmd = ZbusMotionCmd(**vars(chan_motion_cmd))
-            safety = ZbusSafetyState(**vars(chan_safety_state))
-            if cmd.rx_uptime_ms > 0 and (now_ms - cmd.rx_uptime_ms) > WATCHDOG_TIMEOUT_MS:
-                safety.veto_mask |= int(SafetyVeto.HEARTBEAT_TIMEOUT)
-                safety.fsm_state = int(FsmState.SAFE_STOP)
-            elif safety.veto_mask == 0:
-                safety.fsm_state = (
-                    int(FsmState.ACTIVE)
-                    if cmd.req_state == int(FsmState.ACTIVE)
-                    else int(FsmState.IDLE_LOCKED)
-                )
-            chan_safety_state = safety
-            vx_act = cmd.vx_mm_s if safety.fsm_state == int(FsmState.ACTIVE) else 0
-            return safety.fsm_state, safety.veto_mask, vx_act
-
-        # 首帧在开机 0ms 到达（vx=500, ACTIVE），随后彻底断联推进至 250ms 与 1000ms
-        bus_on_cmd_motion_hb(vx_mm_s=500, seq_id=1)
-        for t in (250, 1000):
-            fsm, veto, vx_act = ctrl_step(now_ms=t)
-            self.assertEqual(fsm, int(FsmState.ACTIVE))
-            self.assertEqual(veto, 0)
-            self.assertEqual(vx_act, 500)
+        # 行为模型复核：首帧在 t=0 到达后断联至 t=201ms 必触发超时
+        hb_seen = True
+        last_hb_ms = 0
+        self.assertFalse(hb_seen and (200 - last_hb_ms) > WATCHDOG_TIMEOUT_MS)
+        self.assertTrue(hb_seen and (201 - last_hb_ms) > WATCHDOG_TIMEOUT_MS)
 
     def test_fw_p0_2_eager_thread_start_and_filter_ordering(self) -> None:
-        """FW-P0-2: K_THREAD_DEFINE 零延时抢跑且 can_start 早于 rx_filter，导致未就绪发帧并亮绿不亮红。"""
+        """FW-P0-2（已修复回归守卫）：挂起建线程 + 先挂过滤器再 can_start + 失败亮红灯不启动线程。"""
         main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
         self.assertRegex(
             main_c,
-            r"K_THREAD_DEFINE\(\s*ctrl_tid\s*,\s*2048\s*,\s*ctrl_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*2\s*,\s*0\s*,\s*0\s*\)",
+            r"K_THREAD_DEFINE\(\s*ctrl_tid\s*,\s*\d+\s*,\s*ctrl_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*2\s*,\s*0\s*,\s*K_FOREVER\s*\)",
         )
         self.assertRegex(
             main_c,
-            r"K_THREAD_DEFINE\(\s*bus_tid\s*,\s*2048\s*,\s*bus_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*3\s*,\s*0\s*,\s*0\s*\)",
+            r"K_THREAD_DEFINE\(\s*bus_tid\s*,\s*\d+\s*,\s*bus_thread_fn\s*,\s*NULL\s*,\s*NULL\s*,\s*NULL\s*,\s*3\s*,\s*0\s*,\s*K_FOREVER\s*\)",
         )
-        self.assertNotIn("k_thread_start", main_c)
-        self.assertLess(main_c.index("can_start("), main_c.index("can_add_rx_filter_msgq("))
-
-        def run_zephyr_boot_model(can_ready: bool, yield_in_set_mode: bool) -> dict[str, Any]:
-            events: list[str] = []
-            green_led = 0
-            red_led = 0
-            can_started = False
-            filters_added = False
-            ctrl_started_at_boot = True  # K_THREAD_DEFINE(..., delay=0)
-
-            def ctrl_run_ticks(ticks: int) -> None:
-                nonlocal green_led, red_led
-                led_state = False
-                fsm_state = int(FsmState.IDLE_LOCKED)
-                for t in range(1, ticks + 1):
-                    events.append(f"ctrl_can_send(ready={can_ready},started={can_started},filters={filters_added})")
-                    if (t % 100) == 0:
-                        led_state = not led_state
-                        green_led = 1 if led_state else 0
-                    red_led = 1 if fsm_state == int(FsmState.SAFE_STOP) else 0
-
-            # 模拟 main() 按 main.c:271-323 执行路径
-            def main_fn() -> int:
-                nonlocal can_started, filters_added
-                if not can_ready:
-                    events.append("main_exit_not_ready")
-                    return -1
-                events.append("can_set_mode")
-                if yield_in_set_mode and ctrl_started_at_boot:
-                    # main 在驱动锁/调度点让出，已零延时就绪的 ctrl_tid (prio 2) 立刻抢跑
-                    ctrl_run_ticks(100)
-                can_started = True
-                events.append("can_start")
-                filters_added = True
-                events.append("can_add_rx_filter_msgq")
-                return 0
-
-            rc = main_fn()
-            if rc == -1 and ctrl_started_at_boot:
-                # main 退出后，静态创建的 ctrl_tid 仍持续运行并闪烁绿灯，红灯始终熄灭
-                ctrl_run_ticks(100)
-            return {
-                "rc": rc,
-                "events": events,
-                "green_led": green_led,
-                "red_led": red_led,
-            }
-
-        res_unready = run_zephyr_boot_model(can_ready=False, yield_in_set_mode=False)
-        self.assertEqual(res_unready["rc"], -1)
-        self.assertIn("ctrl_can_send(ready=False,started=False,filters=False)", res_unready["events"])
-        self.assertEqual(res_unready["green_led"], 1)
-        self.assertEqual(res_unready["red_led"], 0)
-
-        res_yield = run_zephyr_boot_model(can_ready=True, yield_in_set_mode=True)
-        self.assertIn("ctrl_can_send(ready=True,started=False,filters=False)", res_yield["events"])
-        self.assertLess(
-            res_yield["events"].index("ctrl_can_send(ready=True,started=False,filters=False)"),
-            res_yield["events"].index("can_start"),
-        )
-        self.assertEqual(res_yield["green_led"], 1)
-        self.assertEqual(res_yield["red_led"], 0)
+        main_body = check_all._strip_c_comments(main_c[main_c.index("int main(void)") :])
+        self.assertLess(main_body.index("can_add_rx_filter_msgq("), main_body.index("can_start("))
+        self.assertLess(main_body.index("mcore_fsm_init("), main_body.index("k_thread_start(bus_tid)"))
+        self.assertLess(main_body.index("k_thread_start(bus_tid)"), main_body.index("k_thread_start(ctrl_tid)"))
+        self.assertIn("set_fault_led(true);", main_body)
 
     def test_fw_p0_3_uninitialized_zbus_stack_garbage_and_rmw_veto_wipe(self) -> None:
-        """FW-P0-3: 未初始化栈变量 + (void)zbus_chan_read 导致 -EAGAIN 发布脏状态及 RMW 抹除故障位。"""
+        """FW-P0-3（已修复回归守卫）：栈变量零初始化 + 检查 zbus_chan_read 返回值 + 单写者隔离。"""
         main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
-        self.assertIn("struct zbus_motion_cmd cmd;", main_c)
-        self.assertIn("struct zbus_safety_state safety;", main_c)
-        self.assertIn("(void)zbus_chan_read(&chan_motion_cmd, &cmd, K_MSEC(2));", main_c)
-        self.assertIn("(void)zbus_chan_read(&chan_safety_state, &safety, K_MSEC(2));", main_c)
+        self.assertIn("mcore_inbox_t inbox = {0};", main_c)
+        self.assertIn("if (zbus_chan_read(&chan_rx_inbox, &inbox, K_MSEC(2)) == 0)", main_c)
+        self.assertNotIn("(void)zbus_chan_read(", main_c)
 
-        @dataclass
-        class MotionCmd:
-            vx_mm_s: int
-            wz_mrad_s: int
-            last_seq: int
-            rx_uptime_ms: int
-            req_state: int
-            exec_mode: int
-
-        @dataclass
-        class SafetyState:
-            veto_mask: int
-            fsm_state: int
-
-        # ① -EAGAIN 超时未覆盖未初始化栈变量，直接通过 0x201 发布栈垃圾 fsm_state=ACTIVE(2)
-        chan_motion = MotionCmd(0, 0, 0, 0, int(FsmState.IDLE_LOCKED), int(ExecMode.NONE))
-        chan_safety = SafetyState(0, int(FsmState.IDLE_LOCKED))
-        stack_cmd = MotionCmd(777, 0, 99, 0, int(FsmState.ACTIVE), int(ExecMode.SCRIPT))
-        stack_safety = SafetyState(0, int(FsmState.ACTIVE))
-
-        def zbus_read_timeout() -> int:
-            return -11  # -EAGAIN，未写入目标结构体
-
-        _ = zbus_read_timeout()
-        _ = zbus_read_timeout()
-        now_ms = 50
-        if stack_cmd.rx_uptime_ms > 0 and (now_ms - stack_cmd.rx_uptime_ms) > WATCHDOG_TIMEOUT_MS:
-            stack_safety.veto_mask |= int(SafetyVeto.HEARTBEAT_TIMEOUT)
-            stack_safety.fsm_state = int(FsmState.SAFE_STOP)
-        elif stack_safety.veto_mask == 0:
-            stack_safety.fsm_state = (
-                int(FsmState.ACTIVE)
-                if stack_cmd.req_state == int(FsmState.ACTIVE)
-                else int(FsmState.IDLE_LOCKED)
-            )
-        chan_safety = SafetyState(**vars(stack_safety))
-        tlm_fsm = chan_safety.fsm_state
-        tlm_vx = stack_cmd.vx_mm_s if chan_safety.fsm_state == int(FsmState.ACTIVE) else 0
-        self.assertEqual(tlm_fsm, int(FsmState.ACTIVE))
-        self.assertEqual(tlm_vx, 777)
-
-        # ② 读-改-写窗口被外部故障置位 OVERCURRENT 交错，过期写回静默抹除故障位
-        chan_motion = MotionCmd(300, 0, 1, 10, int(FsmState.ACTIVE), int(ExecMode.SCRIPT))
-        chan_safety = SafetyState(0, int(FsmState.IDLE_LOCKED))
-
-        # ctrl_thread_fn 第 149-150 行读取快照
-        local_cmd = MotionCmd(**vars(chan_motion))
-        local_safety = SafetyState(**vars(chan_safety))
-
-        # 交错窗口：外部故障发布 OVERCURRENT + SAFE_STOP
-        chan_safety = SafetyState(
-            veto_mask=int(SafetyVeto.OVERCURRENT),
-            fsm_state=int(FsmState.SAFE_STOP),
-        )
-
-        # ctrl_thread_fn 继续执行第 158-172 行并回写过期 local_safety
-        now_ms = 20
-        if local_cmd.rx_uptime_ms > 0 and (now_ms - local_cmd.rx_uptime_ms) > WATCHDOG_TIMEOUT_MS:
-            local_safety.veto_mask |= int(SafetyVeto.HEARTBEAT_TIMEOUT)
-            local_safety.fsm_state = int(FsmState.SAFE_STOP)
-        elif local_safety.veto_mask == 0:
-            local_safety.fsm_state = (
-                int(FsmState.ACTIVE)
-                if local_cmd.req_state == int(FsmState.ACTIVE)
-                else int(FsmState.IDLE_LOCKED)
-            )
-        chan_safety = SafetyState(**vars(local_safety))
-
-        self.assertEqual(chan_safety.veto_mask, 0)
-        self.assertEqual(chan_safety.fsm_state, int(FsmState.ACTIVE))
+        # 验证 bus_thread_fn 严禁向 chan_safety_state 发布（严格单写者）
+        bus_start = main_c.index("static void bus_thread_fn(")
+        bus_end = main_c.index("K_THREAD_DEFINE(", bus_start)
+        bus_body = main_c[bus_start:bus_end]
+        self.assertNotIn("chan_safety_state", bus_body)
 
     def test_gw_p0_1_blackbox_worker_crash_causes_flush_and_close_deadlock(self) -> None:
         """GW-P0-1（已修复回归守卫）：不可序列化 meta 只计 failed_dumps，不崩溃也不死锁 flush/close。"""

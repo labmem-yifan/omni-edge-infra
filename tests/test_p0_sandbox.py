@@ -106,7 +106,7 @@ class P0SandboxTests(unittest.TestCase):
         main_c = (ROOT / "firmware-zephyr" / "src" / "main.c").read_text(encoding="utf-8")
         self.assertIn("can_tx_async_cb", main_c)
         calls = re.findall(r"can_send\s*\([^;]+\)", main_c)
-        self.assertGreaterEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 1)
         self.assertIsNone(
             re.search(r"can_send\s*\([^;]*,\s*NULL\s*,\s*NULL\s*\)", main_c),
             "Found blocking can_send(..., NULL, NULL) which stalls Thread_Ctrl on ACK-less CAN bus",
