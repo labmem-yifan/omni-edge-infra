@@ -1,4 +1,4 @@
-"""System 1 进程内窄契约（零序列化、零 IPC 损耗，支持任意外设 1 行插拔）。"""
+"""System 1 进程内高性能模块化 SOA 窄契约（纯 Python 3.12 标准库）。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,18 @@ class BabbleStage(str, Enum):
     VALIDATE = "VALIDATE"
     CLOSED_LOOP = "CLOSED_LOOP"
     UNDERDETERMINED = "UNDERDETERMINED"
+
+
+class ContactPolicy(str, Enum):
+    AVOID = "AVOID"
+    WRAP_GRASP = "WRAP_GRASP"
+
+
+class GraspState(str, Enum):
+    OPEN = "OPEN"
+    COILING = "COILING"
+    GRASP_LOCKED = "GRASP_LOCKED"
+    SLIP_RECOVERING = "SLIP_RECOVERING"
 
 
 @dataclass(frozen=True)
@@ -31,7 +43,7 @@ class BodyTelemetry:
     sensor_mask: int
     pos_vec: tuple[int, ...]
     imu_accel_mg: tuple[int, int, int] = (0, 0, 0)
-    imu_gyro_mdps: tuple[int, int, int] = (0, 0, 0)
+    imu_gyro_ddeg_s: tuple[int, int, int] = (0, 0, 0)  # 0.1 dps/LSB
 
     @property
     def contact_detected(self) -> bool:
@@ -80,6 +92,8 @@ class BabbleDiagnostics:
     noise_sigma_m: float
     val_rmse_m: float | None
     reason: str
+    grasp_state: GraspState = GraspState.OPEN
+    slip_detected: bool = False
 
 
 @dataclass(frozen=True)

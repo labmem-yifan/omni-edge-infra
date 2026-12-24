@@ -49,13 +49,14 @@ struct RtcConfig {
         RtcConfig cfg{};
         cfg.dof_count = 3U;
         cfg.dt_ms = 100U;
-        cfg.prefix_horizon_d = 1U;
+        /* 10Hz 连续下发时设 prefix_horizon_d=0 直接平滑融合，避免冻结窗饥饿 */
+        cfg.prefix_horizon_d = 0U;
         cfg.blend_tau_ms = 60.0;
         cfg.max_chunk_age_ms = 800U;
         cfg.enable_rtc = enable_rtc;
         for (std::size_t i = 0; i < 3U; ++i) {
             cfg.neutral_cmd[i] = 2048;
-            /* 保守相对安全学步窗（避开 0/4095 接缝与满量程崩线） */
+            /* 保守初始值，收到 M 核 0x302/0x211 真实零位后由 update_limits() 动态覆盖 */
             cfg.cmd_min[i] = 1798;
             cfg.cmd_max[i] = 2298;
         }
@@ -67,6 +68,7 @@ struct ActionChunkNdof {
     std::uint16_t chunk_id = 0U;
     std::uint32_t issued_ms = 0U;
     std::uint8_t horizon = 0U;
+    std::uint32_t dt_ms = 0U; /* 0 表示沿用 RtcConfig::dt_ms */
     std::array<std::array<std::int16_t, MAX_DOF>, MAX_HORIZON> steps{};
 };
 
@@ -91,6 +93,15 @@ public:
         }
     }
 
+    void update_limits(
+        const std::array<std::int16_t, MAX_DOF>& neutral,
+        const std::array<std::int16_t, MAX_DOF>& lo,
+        const std::array<std::int16_t, MAX_DOF>& hi) noexcept {
+        cfg_.neutral_cmd = neutral;
+        cfg_.cmd_min = lo;
+        cfg_.cmd_max = hi;
+    }
+
     bool submit_chunk(const ActionChunkNdof& chunk, std::uint32_t now_ms) noexcept {
         if (chunk.horizon == 0U || chunk.horizon > MAX_HORIZON) {
             return false;
@@ -101,9 +112,21 @@ public:
             has_pending_ = false;
             return true;
         }
-        pending_ = chunk;
-        has_pending_ = true;
-        freeze_until_ms_ = now_ms + cfg_.prefix_horizon_d * cfg_.dt_ms;
+        const std::uint32_t eff_dt = (chunk.dt_ms > 0U) ? chunk.dt_ms : cfg_.dt_ms;
+        if (!has_pending_) {
+            pending_ = chunk;
+            has_pending_ = true;
+            freeze_until_ms_ = now_ms + cfg_.prefix_horizon_d * eff_dt;
+            return true;
+        }
+        /* 修复 P0-5：冻结期已过则滚动晋升 active_；仍在冻结期内仅更新 pending_，绝不无限推后 freeze_until_ms_ */
+        if (ts_diff_ms(now_ms, freeze_until_ms_) >= 0) {
+            active_ = pending_;
+            pending_ = chunk;
+            freeze_until_ms_ = now_ms + cfg_.prefix_horizon_d * eff_dt;
+        } else {
+            pending_ = chunk;
+        }
         return true;
     }
 
@@ -175,8 +198,9 @@ private:
         std::array<double, MAX_DOF>& out) const noexcept {
         const std::int32_t age_i32 = ts_diff_ms(now_ms, chunk.issued_ms);
         const double age_ms = (age_i32 > 0) ? static_cast<double>(age_i32) : 0.0;
+        const double eff_dt = static_cast<double>((chunk.dt_ms > 0U) ? chunk.dt_ms : cfg_.dt_ms);
         const double max_pos = static_cast<double>(chunk.horizon - 1U);
-        const double pos = std::clamp(age_ms / static_cast<double>(cfg_.dt_ms), 0.0, max_pos);
+        const double pos = std::clamp(age_ms / eff_dt, 0.0, max_pos);
         const std::size_t idx0 = static_cast<std::size_t>(std::floor(pos));
         const std::size_t idx1 = std::min<std::size_t>(idx0 + 1U, static_cast<std::size_t>(chunk.horizon - 1U));
         const double alpha = pos - static_cast<double>(idx0);

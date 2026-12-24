@@ -12,9 +12,13 @@ from .contracts import ActionChunkCmd, BodyTelemetry
 
 CHUNK_MAGIC = 0x4F4D434B  # "OMCK"
 TLM_MAGIC = 0x4F4D544C    # "OMTL"
+MGMT_MAGIC = 0x4F4D4D47   # "OMMG"
 WIRE_VERSION = 1
 MAX_UDP_DOF = 6
 MAX_UDP_HORIZON = 16
+
+MGMT_CLEAR_FAULT = 1
+MGMT_REHANDSHAKE = 2
 
 _CHUNK_FMT = "<IBBBBHHI96hH"
 _CHUNK_SIZE = struct.calcsize(_CHUNK_FMT)
@@ -23,6 +27,22 @@ assert _CHUNK_SIZE == 210
 _TLM_FMT = "<IBBBBBBHIHHHHhH6h3h3hH"
 _TLM_SIZE = struct.calcsize(_TLM_FMT)
 assert _TLM_SIZE == 54
+
+_MGMT_FMT = "<IBBHHH"
+_MGMT_SIZE = struct.calcsize(_MGMT_FMT)
+assert _MGMT_SIZE == 12
+
+
+def pack_udp_mgmt(cmd_type: int, seq_id: int = 1, arg_u16: int = 0) -> bytes:
+    body = struct.pack(
+        _MGMT_FMT[:-1],
+        MGMT_MAGIC,
+        WIRE_VERSION,
+        cmd_type & 0xFF,
+        seq_id & 0xFFFF,
+        arg_u16 & 0xFFFF,
+    )
+    return body + struct.pack("<H", crc16_ccitt(body))
 
 
 def pack_udp_chunk(chunk: ActionChunkCmd) -> bytes:
@@ -104,7 +124,7 @@ def pack_udp_telemetry(tlm: BodyTelemetry) -> bytes:
         tlm.sensor_mask & 0xFFFF,
         *pos6,
         *tlm.imu_accel_mg,
-        *tlm.imu_gyro_mdps,
+        *tlm.imu_gyro_ddeg_s,
     )
     return body + struct.pack("<H", crc16_ccitt(body))
 
@@ -139,7 +159,7 @@ def unpack_udp_telemetry(data: bytes) -> BodyTelemetry:
         sensor_mask=sensor_mask,
         pos_vec=tuple(int(v) for v in pos_all[:keep]),
         imu_accel_mg=(int(accel[0]), int(accel[1]), int(accel[2])),
-        imu_gyro_mdps=(int(gyro[0]), int(gyro[1]), int(gyro[2])),
+        imu_gyro_ddeg_s=(int(gyro[0]), int(gyro[1]), int(gyro[2])),
     )
 
 
@@ -154,6 +174,12 @@ class UdpGatewayClient:
 
     def send_chunk(self, chunk: ActionChunkCmd) -> None:
         self._sock.sendto(pack_udp_chunk(chunk), self._dst)
+
+    def send_clear_fault(self, seq_id: int = 1) -> None:
+        self._sock.sendto(pack_udp_mgmt(MGMT_CLEAR_FAULT, seq_id=seq_id), self._dst)
+
+    def send_rehandshake(self, seq_id: int = 1) -> None:
+        self._sock.sendto(pack_udp_mgmt(MGMT_REHANDSHAKE, seq_id=seq_id), self._dst)
 
     def poll_telemetry(self) -> BodyTelemetry | None:
         latest: BodyTelemetry | None = None
@@ -181,6 +207,12 @@ class InMemoryGatewayClient:
 
     def send_chunk(self, chunk: ActionChunkCmd) -> None:
         self.sent_chunks.append(chunk)
+
+    def send_clear_fault(self, seq_id: int = 1) -> None:
+        del seq_id
+
+    def send_rehandshake(self, seq_id: int = 1) -> None:
+        del seq_id
 
     def push_telemetry(self, tlm: BodyTelemetry) -> None:
         self._tlm = tlm

@@ -16,9 +16,23 @@ namespace omni::gateway::ipc {
 
 inline constexpr std::uint32_t kChunkMagic = 0x4F4D434BU; // "OMCK"
 inline constexpr std::uint32_t kTlmMagic = 0x4F4D544CU;   // "OMTL"
+inline constexpr std::uint32_t kMgmtMagic = 0x4F4D4D47U;  // "OMMG"
 inline constexpr std::uint8_t kWireVersion = 1U;
 inline constexpr std::size_t kMaxUdpDof = 6U;
 inline constexpr std::size_t kMaxUdpHorizon = 16U;
+
+inline constexpr std::uint8_t kMgmtClearFault = 1U;
+inline constexpr std::uint8_t kMgmtRehandshake = 2U;
+
+struct __attribute__((packed)) UdpMgmtPacket {
+    std::uint32_t magic;
+    std::uint8_t version;
+    std::uint8_t cmd_type;
+    std::uint16_t seq_id;
+    std::uint16_t arg_u16;
+    std::uint16_t crc16;
+};
+static_assert(sizeof(UdpMgmtPacket) == 12U, "UdpMgmtPacket wire size mismatch");
 
 struct __attribute__((packed)) UdpChunkPacket {
     std::uint32_t magic;
@@ -100,6 +114,26 @@ inline bool verify_telemetry(const std::uint8_t* data, std::size_t len, UdpTelem
     }
     const std::uint16_t expected = omni::proto::crc16_ccitt(
         reinterpret_cast<const std::uint8_t*>(&out), sizeof(UdpTelemetryPacket) - sizeof(std::uint16_t));
+    return out.crc16 == expected;
+}
+
+inline void seal_mgmt(UdpMgmtPacket& pkt) noexcept {
+    pkt.magic = kMgmtMagic;
+    pkt.version = kWireVersion;
+    pkt.crc16 = omni::proto::crc16_ccitt(
+        reinterpret_cast<const std::uint8_t*>(&pkt), sizeof(UdpMgmtPacket) - sizeof(std::uint16_t));
+}
+
+inline bool verify_mgmt(const std::uint8_t* data, std::size_t len, UdpMgmtPacket& out) noexcept {
+    if (data == nullptr || len != sizeof(UdpMgmtPacket)) {
+        return false;
+    }
+    std::memcpy(&out, data, sizeof(UdpMgmtPacket));
+    if (out.magic != kMgmtMagic || out.version != kWireVersion) {
+        return false;
+    }
+    const std::uint16_t expected = omni::proto::crc16_ccitt(
+        reinterpret_cast<const std::uint8_t*>(&out), sizeof(UdpMgmtPacket) - sizeof(std::uint16_t));
     return out.crc16 == expected;
 }
 
